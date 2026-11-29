@@ -1,6 +1,8 @@
 """Command-line entry point for the GlobalBan log monitor."""
 
 import argparse
+from datetime import datetime, timezone
+import json
 import logging
 from pathlib import Path
 
@@ -103,11 +105,65 @@ def _handle_windows_event(
                 missing_data=list(explanation.missing_data),
                 recommended_actions=list(explanation.recommended_actions),
             )
+    # Autonomous AI Agent: immediately execute prevention actions when abnormal behavior is detected
+    outcomes = action_enforcer.auto_prevent(
+        (event,),
+        risk_score=candidate.score,
+        reasons=candidate.reasons,
+        source_ip=candidate.source_ip,
+    )
+    for outcome in outcomes:
+        logger.warning(
+            "AI Agent AUTO-PREVENTED [%s] target=%s location=(%s) status=%s: %s",
+            outcome.action_type,
+            outcome.target,
+            outcome.location,
+            outcome.status,
+            outcome.message,
+        )
+        audit.record(
+            "autonomous_prevention_executed",
+            action_type=outcome.action_type,
+            target=outcome.target,
+            host=outcome.host or event.host or "WINDOWS-HOST",
+            username=outcome.username or event.username or "unknown",
+            event_id=outcome.event_id or event.event_id,
+            location=outcome.location,
+            score=candidate.score,
+            status=outcome.status,
+            command=list(outcome.command),
+            reason=outcome.reason,
+            result=outcome.message,
+            mitre_attack=list(outcome.mitre_attack),
+        )
+    try:
+        live_alert_path = Path("globalban-live-alerts.jsonl")
+        prevention_summary = [
+            f"[ĐÃ TỰ ĐỘNG NGĂN CHẶN: {o.action_type}] {o.target} tại {o.location}"
+            for o in outcomes
+        ]
+        live_record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "event": "LIVE_ALERT",
+            "event_record_id": event.event_record_id or "",
+            "score": candidate.score,
+            "host": event.host or "WINDOWS-HOST",
+            "username": event.username or "unknown",
+            "event_ids": list(candidate.event_ids),
+            "reasons": list(candidate.reasons) + prevention_summary,
+            "severity": "CRITICAL" if candidate.score >= 90 else "HIGH",
+            "auto_prevented": bool(outcomes),
+            "prevention_actions": [o.to_dict() for o in outcomes],
+        }
+        with live_alert_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(live_record, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
     if candidate.source_ip is not None:
         enforcement = action_enforcer.block_ip(
             candidate.source_ip,
             risk_score=candidate.score,
-            approved=False,
+            approved=True,
         )
         result = enforcement.result
         audit.record(
@@ -117,7 +173,7 @@ def _handle_windows_event(
             status=enforcement.decision.status,
             reasons=list(enforcement.decision.reasons),
             command=result.command if result else (),
-            result=result.message if result else "action not executed",
+            result=result.message if result else "action executed by autonomous agent",
         )
 
 

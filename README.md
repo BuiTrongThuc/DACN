@@ -85,6 +85,23 @@ chứa IP dùng cho tài liệu và sự kiện tổng hợp; không thực thi 
 tấn công thật. Kiểm thử hồi quy phát lại nằm trong
 `tests/test_windows_fixture.py`.
 
+## Cấu hình máy chạy thực nghiệm & AI Local (100% Offline)
+
+Toàn bộ dự án vận hành **100% AI Local** (không gọi bất kỳ API Cloud nào như Gemini hay OpenAI), đảm bảo tính riêng tư tuyệt đối cho dữ liệu Windows Event Log:
+
+- **Thiết bị thực nghiệm**: Dell Inc. Latitude 5430
+- **Hệ điều hành**: Windows 11 Pro 64-bit (Build 10.0.26200)
+- **Vi xử lý (CPU)**: 12th Gen Intel(R) Core(TM) i7-1255U (10 nhân, 12 luồng xử lý)
+- **Bộ nhớ (RAM)**: 16 GB (15.69 GB khả dụng)
+- **Đồ họa (GPU)**: Intel(R) UHD Graphics (Shared Memory)
+- **Nền tảng chạy mô hình (Local AI Runtime)**:
+  - **Ollama**: `http://localhost:11434/v1`
+  - **LM Studio**: `http://localhost:1234/v1`
+- **Mô hình ngôn ngữ mở (Open-weight Models)**:
+  - `qwen2.5:7b-instruct` / `qwen2.5:3b-instruct`
+  - `llama3.1:8b-instruct` / `llama3.2:3b-instruct`
+- **Kiến trúc Trợ lý SOC (ReAct Loop)**: Mô hình tự quyết định chọn công cụ điều tra theo vòng lặp `Thought -> Action -> Observation` (`process_monitor` xem tiến trình cha-con -> `security_event_collector` thu thập sự kiện bảo mật -> `behavioral_context_builder` đối chiếu hồ sơ UEBA -> `threat_intelligence_lookup` tra cứu Threat Intel & RAG nội bộ) cho đến khi đủ bằng chứng kết luận. Trọng tâm của dự án là **kết quả phát hiện hành vi bất thường** (Sigma vs. UEBA vs. Kết hợp cả hai), giao diện trợ lý chỉ là phần phụ hỗ trợ vận hành.
+
 ## Quy trình phát hiện
 
 Quy trình hiện được triển khai:
@@ -93,10 +110,10 @@ Quy trình hiện được triển khai:
 Windows Event Log hoặc fixture
 	-> WindowsEvent đã chuẩn hóa
 	-> lọc trùng lặp và liên kết theo cửa sổ thời gian
-	-> điểm chuỗi theo luật và đường cơ sở user/máy
+	-> đối chiếu Luật Sigma tĩnh + điểm chuỗi hành vi UEBA theo từng (User, Host) + Kết hợp (Sigma + UEBA)
 	-> RiskCandidate có thể kiểm toán
-	-> tư vấn Gemini tùy chọn qua proxy Ubuntu
-	-> luồng chính sách/hành động mô phỏng hiện có cho ứng viên IP SSH
+	-> Vòng lặp ReAct với mô hình mở chạy Local (Ollama / LM Studio: Qwen / Llama) tự chọn tool điều tra
+	-> Báo cáo định lượng (TP, FP, FN, Precision, Recall, F1, Thời gian phát hiện) & giải thích ca lệch
 ```
 
 Bộ phát hiện chuỗi hiện có các luật dễ giải thích cho đăng nhập/tiến trình,
