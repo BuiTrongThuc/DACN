@@ -378,13 +378,13 @@ def case_context_deviation_off_hours() -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="GlobalBan MITRE ATT&CK Real Telemetry Red Team Harness (24 Scenarios)")
-    parser.add_argument("--target-ip", default="192.168.52.136", help="IP máy mục tiêu Blue Team (VMware NAT)")
+    parser.add_argument("--target-ip", default="192.168.17.1", help="IP máy mục tiêu Blue Team (VMware NAT)")
     parser.add_argument("--approved", action="store_true", required=True, help="Xác nhận phê duyệt chạy trong Lab")
     parser.add_argument("--cooldown", type=int, default=4, help="Thời gian giãn cách giữa các ca kiểm thử (giây)")
     args = parser.parse_args()
 
-    if not args.target_ip.startswith("192.168.52."):
-        raise SystemExit("[ABORT] Safe-guard: Chỉ cho phép chạy trong dải mạng VMware NAT 192.168.52.0/24!")
+    if not (args.target_ip.startswith("192.168.") or args.target_ip == "127.0.0.1"):
+        raise SystemExit("[ABORT] Safe-guard: Chỉ cho phép chạy trong dải mạng VMware NAT 192.168.x.x hoặc 127.0.0.1!")
 
     host = socket.gethostname()
     user = os.getenv("USERNAME", "lab-user")
