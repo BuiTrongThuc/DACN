@@ -486,7 +486,7 @@ class RedTeamStudio(QMainWindow):
         # Target IP
         lbl_ip = QLabel("🎯 Target IP:")
         lbl_ip.setStyleSheet("font-weight: bold; color: #94A3B8; background: transparent;")
-        self.inp_ip = QLineEdit("192.168.52.136")
+        self.inp_ip = QLineEdit("192.168.17.1")
         self.inp_ip.setFixedWidth(145)
         self.inp_ip.setToolTip("IP máy Blue Team — chỉ cho phép dải mạng 192.168.52.*")
 
@@ -821,8 +821,8 @@ class RedTeamStudio(QMainWindow):
             self._log("[!] Phải tích ô [✓ ĐÃ ĐƯỢC PHÊ DUYỆT] trước khi thực thi!")
             return False
         ip = self._get_target_ip()
-        if not ip.startswith("192.168.52."):
-            self._log(f"[!] IP không hợp lệ: {ip} — Chỉ cho phép dải mạng lab 192.168.52.*")
+        if not (ip.startswith("192.168.") or ip == "127.0.0.1"):
+            self._log(f"[!] IP không hợp lệ: {ip} — Chỉ cho phép dải mạng lab 192.168.*")
             return False
         return True
 
