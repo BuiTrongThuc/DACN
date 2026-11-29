@@ -91,14 +91,16 @@ def test_parser_extracts_event_record_id() -> None:
 def test_model_routing_small_vs_large() -> None:
     small_model, small_complexity = select_model_for_query("Xin chào bạn", "greeting")
     assert small_complexity == "simple"
-    assert "mini" in small_model or "flash" in small_model
+    assert "3b" in small_model.lower() or "qwen" in small_model.lower() or "llama" in small_model.lower()
+    assert "gemini" not in small_model.lower()
 
     large_model, large_complexity = select_model_for_query(
         "Giải thích tại sao cảnh báo CRITICAL này bị chấm điểm cao?",
         "explain_alert",
     )
     assert large_complexity == "complex"
-    assert large_model != small_model or "gpt-4o" in large_model or "pro" in large_model
+    assert "7b" in large_model.lower() or "8b" in large_model.lower() or "qwen" in large_model.lower() or "llama" in large_model.lower()
+    assert "gemini" not in large_model.lower()
 
 
 def test_memory_history_and_summarization_compaction(tmp_path: Path) -> None:
@@ -205,5 +207,10 @@ def test_natural_language_agent_answers_with_evidence_and_tools(tmp_path: Path) 
     assert "2026-11-26 08:00:02" in resp_explain.answer
     assert "T1059.001" in resp_explain.mitre_techniques
     assert "policy_gate" in resp_explain.selected_tools
+    assert len(resp_explain.react_trace) >= 2
+    react_actions = [step["action"] for step in resp_explain.react_trace]
+    assert "process_monitor" in react_actions
+    assert "security_event_collector" in react_actions
+    assert "threat_intelligence_lookup" in react_actions
     for section in ("• Mức độ:", "• Giải thích:", "• Bằng chứng:", "• Kỹ thuật MITRE:", "• Bước tiếp theo:"):
         assert section in resp_explain.answer

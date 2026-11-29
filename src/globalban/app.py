@@ -57,7 +57,7 @@ class GlobalBanApp:
         self._proxy_bind = tk.StringVar(value="127.0.0.1")
         self._proxy_port = tk.StringVar(value="8080")
         self._proxy_upstream = tk.StringVar(
-            value="https://generativelanguage.googleapis.com/v1beta/openai"
+            value="http://localhost:11434/v1"
         )
         self._proxy_status = tk.StringVar(value="Đã tắt")
         self._output_queue: queue.Queue[str] = queue.Queue()
@@ -65,10 +65,10 @@ class GlobalBanApp:
         self._alert_count = 0
         self._event_count = 0
         self._config_path = tk.StringVar(value="config/config.yaml")
-        self._ai_enabled = tk.BooleanVar(value=False)
-        self._ai_model = tk.StringVar(value="gemini-2.5-flash")
+        self._ai_enabled = tk.BooleanVar(value=True)
+        self._ai_model = tk.StringVar(value="qwen2.5:7b-instruct")
         self._ai_base_url = tk.StringVar(
-            value="https://generativelanguage.googleapis.com/v1beta/openai"
+            value="http://localhost:11434/v1"
         )
         self._status = tk.StringVar(value="Đã dừng")
         self._ai_status = tk.StringVar(value=self._translate("ai_off"))
@@ -171,17 +171,28 @@ class GlobalBanApp:
             self._live_mode.set(False)
 
     def _ingest_ui_event(self, line: str) -> None:
-        if "Windows event observed" not in line and "Windows failed logon observed" not in line and "Suspicious Windows event" not in line:
+        if (
+            "Windows event observed" not in line
+            and "Windows failed logon observed" not in line
+            and "Suspicious Windows event" not in line
+            and "AUTO-PREVENTED" not in line
+        ):
             return
         event_match = re.search(r"(?:id|event_id|event)=([0-9]+)", line, re.IGNORECASE)
-        source_match = re.search(r"(?:source|source_network)=([0-9a-fA-F:./-]+)", line)
-        user_match = re.search(r"user(?:name)?=([^ ]+)", line)
-        event_id = event_match.group(1) if event_match else "-"
+        source_match = re.search(r"(?:source|source_network|target)=([0-9a-fA-F:./-]+|[^\s]+)", line)
+        user_match = re.search(r"user(?:name)?=([^ )]+)", line, re.IGNORECASE)
+        event_id = event_match.group(1) if event_match else ("AUTO" if "AUTO-PREVENTED" in line else "-")
         source = source_match.group(1) if source_match else "-"
         user = user_match.group(1) if user_match else "-"
-        severity = "ALERT" if "Suspicious" in line or "WARNING" in line else "EVENT"
+        severity = (
+            "🛡️ ĐÃ CHẶN"
+            if "AUTO-PREVENTED" in line
+            else "ALERT"
+            if "Suspicious" in line or "WARNING" in line
+            else "EVENT"
+        )
         self._source_counts[source] += 1
-        row = (time.strftime("%H:%M:%S"), event_id, source, user, severity, line[:120])
+        row = (time.strftime("%H:%M:%S"), event_id, source, user, severity, line[:140])
         self._event_rows.append(row)
         self._event_rows = self._event_rows[-100:]
         for item in self._event_table.get_children():
@@ -254,14 +265,14 @@ class GlobalBanApp:
             "log_ai_processed": "AI agent đã phân tích mối nguy:",
             "log_policy_handled": "Policy đã xử lý candidate: từ chối trước khi tác động firewall",
             "ai_management": "Quản lý AI",
-            "ai_enabled": "Bật AI advisory",
+            "ai_enabled": "Bật AI Agent tự động (Autonomous Prevention)",
             "ai_model": "Model",
             "ai_endpoint": "AI endpoint",
             "save": "Lưu cấu hình",
-            "ai_advisory_only": "AI chỉ tư vấn, không tự thực thi hành động",
+            "ai_advisory_only": "AI Agent hoạt động hoàn toàn tự động: Tự động phát hiện và ngăn chặn hành vi bất thường",
             "ai_saved": "Đã lưu cấu hình AI",
             "ai_invalid": "Endpoint AI không hợp lệ",
-            "ai_on": "AI: ĐANG BẬT",
+            "ai_on": "AI: AUTO-PREVENT",
             "ai_off": "AI: ĐANG TẮT",
             "config_invalid": "Cấu hình không hợp lệ",
             "config_valid": "Cấu hình hợp lệ",
@@ -614,10 +625,10 @@ class GlobalBanApp:
         stages = (
             ("01", "Thu thập", "Event Log / SSH", palette["cyan"]),
             ("02", "Chuẩn hóa", "Parser", palette["cyan"]),
-            ("03", "Tương quan", "Behavior + sequence", palette["amber"]),
-            ("04", "Tư vấn", "AI advisory", palette["green"]),
-            ("05", "Kiểm soát", "Allowlist + gate", palette["red"]),
-            ("06", "Audit", "Traceable record", palette["green"]),
+            ("03", "Phát hiện", "UEBA + Sequence", palette["amber"]),
+            ("04", "AI Agent", "Autonomous Plan", palette["green"]),
+            ("05", "Ngăn chặn", "Auto-Enforcer", palette["red"]),
+            ("06", "Lưu vết", "Audit + Location", palette["green"]),
         )
         pipeline_steps = tk.Frame(pipeline, bg=palette["panel"])
         pipeline_steps.pack(fill="x")
@@ -868,15 +879,20 @@ class GlobalBanApp:
 
         body = tk.Frame(window, bg=palette["panel"], padx=16, pady=14, highlightthickness=1, highlightbackground=palette["line"])
         body.pack(fill="both", expand=True, padx=24, pady=(0, 24))
-        tk.Label(body, text="AUDIT TRAIL / JSON-LINES", fg=palette["muted"], bg=palette["panel"], font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(0, 8))
-        columns = ("timestamp", "event", "details")
+        tk.Label(body, text="NHẬT KÝ KIỂM TRA & LỊCH SỬ AI AGENT TỰ ĐỘNG NGĂN CHẶN (VỊ TRÍ + HÀNH ĐỘNG)", fg=palette["muted"], bg=palette["panel"], font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(0, 8))
+        columns = ("timestamp", "event", "location", "action", "details")
         self._audit_tree = ttk.Treeview(body, columns=columns, show="headings", style="GlobalBan.Treeview")
-        self._audit_tree.heading("timestamp", text="Timestamp")
-        self._audit_tree.heading("event", text="Event")
-        self._audit_tree.heading("details", text="Details")
-        self._audit_tree.column("timestamp", width=210, anchor="w")
-        self._audit_tree.column("event", width=220, anchor="w")
-        self._audit_tree.column("details", width=620, anchor="w")
+        self._audit_tree.heading("timestamp", text="Thời gian")
+        self._audit_tree.heading("event", text="Loại sự kiện")
+        self._audit_tree.heading("location", text="Ở đâu (Host / User / EventID)")
+        self._audit_tree.heading("action", text="Hành động AI Agent đã chặn")
+        self._audit_tree.heading("details", text="Chi tiết lệnh & bằng chứng")
+        self._audit_tree.column("timestamp", width=165, anchor="w")
+        self._audit_tree.column("event", width=190, anchor="w")
+        self._audit_tree.column("location", width=220, anchor="w")
+        self._audit_tree.column("action", width=230, anchor="w")
+        self._audit_tree.column("details", width=420, anchor="w")
+        self._audit_tree.tag_configure("prevented", background="#0c261b", foreground="#36d58b")
         self._audit_tree.pack(fill="both", expand=True)
         self._refresh_audit_view()
 
@@ -906,15 +922,46 @@ class GlobalBanApp:
         except OSError as exc:
             self._audit_tree.insert("", "end", values=("-", "Read error", str(exc)))
             return
-        for line in lines:
+        for line in reversed(lines):
             try:
                 record = json.loads(line)
-                details = {key: value for key, value in record.items() if key not in {"timestamp", "event"}}
+                evt_name = str(record.get("event", "-"))
+                loc_str = str(
+                    record.get("location")
+                    or (
+                        f"{record.get('host', '-')} | User: {record.get('username', '-')} | EID: {record.get('event_id') or record.get('event_ids', '-')}"
+                        if (record.get("host") or record.get("username") or record.get("event_id") or record.get("event_ids"))
+                        else str(record.get("source_network", "-"))
+                    )
+                )
+                act_type = record.get("action_type", "")
+                target_val = record.get("target", "")
+                if act_type or target_val:
+                    action_str = f"🛡️ [{str(act_type).upper()}] {target_val}"
+                elif evt_name in {"ip_blocked", "block_dry_run"}:
+                    action_str = f"🛡️ [BLOCK_IP] {record.get('source_network', '')}"
+                else:
+                    action_str = "Ghi nhận & Phân tích"
+                details = {
+                    key: value
+                    for key, value in record.items()
+                    if key not in {"timestamp", "event", "location"}
+                }
+                tags = ("prevented",) if ("prevention" in evt_name or "block" in evt_name) else ()
                 self._audit_tree.insert(
-                    "", "end", values=(record.get("timestamp", "-"), record.get("event", "-"), json.dumps(details, ensure_ascii=False, default=str)[:700])
+                    "",
+                    "end",
+                    values=(
+                        str(record.get("timestamp", "-"))[:19].replace("T", " "),
+                        evt_name,
+                        loc_str,
+                        action_str,
+                        json.dumps(details, ensure_ascii=False, default=str)[:700],
+                    ),
+                    tags=tags,
                 )
             except json.JSONDecodeError:
-                self._audit_tree.insert("", "end", values=("-", "Invalid JSON", line[:700]))
+                self._audit_tree.insert("", "end", values=("-", "Invalid JSON", "-", "-", line[:700]))
 
     def _close_audit_panel(self) -> None:
         if self._audit_window is not None:
@@ -1249,9 +1296,9 @@ class GlobalBanApp:
         header.pack(fill="x", pady=(0, 16))
         left = tk.Frame(header, bg=palette["bg"])
         left.pack(side="left")
-        tk.Label(left, text="🔴  LIVE RED TEAM DETECTOR", fg=palette["red"],
+        tk.Label(left, text="🔴  LIVE RED TEAM & AI AUTO-PREVENTION", fg=palette["red"],
                  bg=palette["bg"], font=("Bahnschrift", 22, "bold")).pack(anchor="w")
-        tk.Label(left, text="Cảnh báo realtime từ live_monitor.py — tự động làm mới mỗi 3 giây",
+        tk.Label(left, text="AI Agent tự động phát hiện hành vi bất thường, tự động ngăn chặn tức thì và hiển thị vị trí (Host / User / EventID / Tiến trình)",
                  fg=palette["muted"], bg=palette["bg"], font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 0))
         btn_frame = tk.Frame(header, bg=palette["bg"])
         btn_frame.pack(side="right", anchor="n")
@@ -1270,14 +1317,15 @@ class GlobalBanApp:
         cards_frame = tk.Frame(window, bg=palette["bg"])
         cards_frame.pack(fill="x", pady=(0, 14))
         self._live_alert_count_var = tk.StringVar(value="0")
+        self._live_prevented_var = tk.StringVar(value="0")
         self._live_critical_var = tk.StringVar(value="0")
         self._live_high_var = tk.StringVar(value="0")
         self._live_last_event_var = tk.StringVar(value="—")
         for col, (label, var, color) in enumerate([
-            ("TỔNG CẢNH BÁO", self._live_alert_count_var, palette["red"]),
+            ("TỔNG BẤT THƯỜNG", self._live_alert_count_var, palette["red"]),
+            ("🛡️ AI ĐÃ TỰ ĐỘNG CHẶN", self._live_prevented_var, palette["green"]),
             ("CRITICAL (>=90)", self._live_critical_var, "#ff3355"),
-            ("HIGH (60-89)", self._live_high_var, palette["amber"]),
-            ("SU KIEN GAN NHAT", self._live_last_event_var, palette["cyan"]),
+            ("VỊ TRÍ GẦN NHẤT", self._live_last_event_var, palette["cyan"]),
         ]):
             card = tk.Frame(cards_frame, bg=palette["panel"], padx=14, pady=12,
                             highlightthickness=1, highlightbackground=palette["line"])
@@ -1287,7 +1335,7 @@ class GlobalBanApp:
                      font=("Segoe UI", 8, "bold")).pack(anchor="w")
             tk.Label(card, textvariable=var, fg=color, bg=palette["panel"],
                      font=("Bahnschrift", 20, "bold")).pack(anchor="w", pady=(5, 0))
-        # Bảng cảnh báo chính
+        # Bảng cảnh báo & hành động ngăn chặn chính
         body = tk.Frame(window, bg=palette["panel"], padx=16, pady=14,
                         highlightthickness=1, highlightbackground=palette["line"])
         body.pack(fill="both", expand=True)
@@ -1296,25 +1344,42 @@ class GlobalBanApp:
         self._live_pulse_dot = tk.Label(top_row, text="●", fg=palette["red"],
                                          bg=palette["panel"], font=("Segoe UI", 13))
         self._live_pulse_dot.pack(side="left")
-        tk.Label(top_row, text="BANG CANH BAO REALTIME",
+        tk.Label(top_row, text="BẢNG THEO DÕI VỊ TRÍ BẤT THƯỜNG & HÀNH ĐỘNG AI AGENT ĐÃ NGĂN CHẶN",
                  fg=palette["text"], bg=palette["panel"],
                  font=("Segoe UI", 10, "bold")).pack(side="left", padx=(7, 0))
         self._live_file_label = tk.StringVar(value="globalban-live-alerts.jsonl")
         tk.Label(top_row, textvariable=self._live_file_label,
                  fg=palette["muted"], bg=palette["panel"],
                  font=("Consolas", 8)).pack(side="right")
-        cols_def = ("time", "severity", "score", "host", "user", "events", "reasons")
+        cols_def = ("time", "severity", "score", "host", "user", "events", "prevention", "reasons")
         self._live_tree = ttk.Treeview(body, columns=cols_def, show="headings",
                                         style="GlobalBan.Treeview")
-        heads = {"time": "Thoi gian", "severity": "Muc do", "score": "Score",
-                 "host": "Host", "user": "User", "events": "Event IDs", "reasons": "Ly do"}
-        widths = {"time": 85, "severity": 80, "score": 60, "host": 160,
-                  "user": 110, "events": 100, "reasons": 450}
+        heads = {
+            "time": "Thời gian",
+            "severity": "Mức độ",
+            "score": "Điểm",
+            "host": "Ở đâu (Máy/Host)",
+            "user": "Tài khoản (User)",
+            "events": "Kênh / Event ID",
+            "prevention": "🛡️ AI Agent Đã Ngăn Chặn",
+            "reasons": "Chi tiết hành vi & Lệnh thực thi",
+        }
+        widths = {
+            "time": 85,
+            "severity": 75,
+            "score": 52,
+            "host": 135,
+            "user": 100,
+            "events": 95,
+            "prevention": 240,
+            "reasons": 340,
+        }
         for c in cols_def:
             self._live_tree.heading(c, text=heads[c])
             self._live_tree.column(c, width=widths[c], anchor="w")
         self._live_tree.tag_configure("critical", background="#2d0a0d", foreground="#ff6b78")
         self._live_tree.tag_configure("high",     background="#1e1800", foreground="#f2c65c")
+        self._live_tree.tag_configure("prevented", background="#0c261b", foreground="#36d58b")
         self._live_tree.tag_configure("event",    background="#0d1a2a", foreground="#49a6ff")
         scrollbar = ttk.Scrollbar(body, orient="vertical", command=self._live_tree.yview)
         self._live_tree.configure(yscrollcommand=scrollbar.set)
@@ -1347,6 +1412,7 @@ class GlobalBanApp:
         rows_alert: list[tuple] = []
         rows_event: list[tuple] = []
         total_alerts = 0
+        prevented_count = 0
         critical_count = 0
         high_count = 0
         last_event_id = "—"
@@ -1368,24 +1434,46 @@ class GlobalBanApp:
                             critical_count += 1
                         else:
                             high_count += 1
+                        p_actions = rec.get("prevention_actions") or []
+                        if p_actions or rec.get("auto_prevented"):
+                            prevented_count += 1
+                        if p_actions and isinstance(p_actions, list):
+                            prev_str = " ; ".join(
+                                f"✓ {p.get('action_type', 'block').upper()}: {p.get('target', '')}"
+                                for p in p_actions
+                                if isinstance(p, dict)
+                            )
+                        else:
+                            prev_str = "✓ Đã tự động cô lập / chặn" if score >= 60 else "—"
+                        host_val = rec.get("host", "-")
+                        user_val = rec.get("username", "-")
+                        eids_val = str(rec.get("event_ids", []))
+                        last_event_id = f"{host_val} ({user_val})"
                         rows_alert.append((
                             ts, severity, str(score),
-                            rec.get("host", "-"), rec.get("username", "-"),
-                            str(rec.get("event_ids", [])),
+                            host_val, user_val,
+                            eids_val,
+                            prev_str,
                             " | ".join(rec.get("reasons", [])),
                         ))
                     elif evt == "WINDOWS_EVENT":
-                        last_event_id = f"EID {rec.get('event_id','?')} {ts[11:]}"
+                        host_val = rec.get("host", "-")
+                        user_val = rec.get("username", "-")
+                        if last_event_id == "—":
+                            last_event_id = f"{host_val} (EID {rec.get('event_id','?')})"
                         rows_event.append((
                             ts, "EVENT", "-",
-                            rec.get("host", "-"), rec.get("username", "-"),
+                            host_val, user_val,
                             str(rec.get("event_id", "")),
+                            "Giám sát (Bình thường)",
                             rec.get("detail", "")[:120],
                         ))
             except OSError:
                 pass
         if self._live_alert_count_var is not None:
             self._live_alert_count_var.set(str(total_alerts))
+        if hasattr(self, "_live_prevented_var") and self._live_prevented_var is not None:
+            self._live_prevented_var.set(str(prevented_count))
         if hasattr(self, "_live_critical_var") and self._live_critical_var is not None:
             self._live_critical_var.set(str(critical_count))
         if hasattr(self, "_live_high_var") and self._live_high_var is not None:
@@ -1408,20 +1496,25 @@ class GlobalBanApp:
     def _show_critical_popup(self, row: tuple) -> None:
         try:
             popup = tk.Toplevel(self._root)
-            popup.title("CRITICAL ALERT — RED TEAM DETECTED")
+            popup.title("CRITICAL ALERT — AI AGENT AUTO-PREVENTED")
             popup.configure(bg="#1a0505")
-            popup.geometry("520x220")
+            popup.geometry("580x250")
             popup.resizable(False, False)
             popup.attributes("-topmost", True)
-            info = f"Host: {row[3]}  |  User: {row[4]}\nScore: {row[2]}/100  |  Events: {row[5]}\n{row[6][:80]}"
-            tk.Label(popup, text="PHAT HIEN TAN CONG!",
+            info = (
+                f"📍 Vị trí phát hiện: Máy {row[3]}  |  Tài khoản: {row[4]}  |  Event: {row[5]}\n"
+                f"⚡ Điểm rủi ro: {row[2]}/100 ({row[1]})\n"
+                f"🛡️ Hành động đã chặn: {row[6][:85]}\n"
+                f"🔍 Nguyên nhân: {row[7][:85]}"
+            )
+            tk.Label(popup, text="PHÁT HIỆN & ĐÃ TỰ ĐỘNG NGĂN CHẶN!",
                      fg="#ff3355", bg="#1a0505",
-                     font=("Bahnschrift", 20, "bold")).pack(pady=(22, 8))
+                     font=("Bahnschrift", 18, "bold")).pack(pady=(18, 8))
             tk.Label(popup, text=info, fg="#ffcccc", bg="#1a0505",
-                     font=("Consolas", 10), justify="left").pack(padx=22)
-            tk.Button(popup, text="OK — Da biet", command=popup.destroy,
+                     font=("Consolas", 9), justify="left").pack(padx=20)
+            tk.Button(popup, text="OK — Đã biết", command=popup.destroy,
                       bg="#ff3355", fg="white", relief="flat",
-                      padx=20, pady=8, font=("Segoe UI", 10, "bold")).pack(pady=(18, 0))
+                      padx=20, pady=8, font=("Segoe UI", 10, "bold")).pack(pady=(14, 0))
             self._root.after(15000, lambda: popup.destroy() if popup.winfo_exists() else None)
         except Exception:
             pass

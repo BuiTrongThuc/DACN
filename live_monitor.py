@@ -27,18 +27,26 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
+from globalban.actions.block_ip import IPBlocker
+from globalban.actions.enforcer import ActionEnforcer, AutonomousPreventionResult
+from globalban.audit.logger import AuditLogger
 from globalban.detection.baseline import BehaviorBaseline
 from globalban.detection.sequence import SequenceCorrelator, RiskCandidate
 from globalban.ingestion.windows_source import follow_windows_events
 from globalban.ingestion.parser import parse_windows_security_event
+from globalban.models.events import WindowsEvent
+from globalban.policy.gate import PolicyGate
+from globalban.policy.guard import PolicyGuard
 
 # ── Cấu hình ──────────────────────────────────────────────────────────────
 BASELINE_PATH   = Path("globalban-baseline.json")
 AUDIT_PATH      = Path("globalban-live-alerts.jsonl")
+ACTION_AUDIT    = Path("globalban-audit.jsonl")
 POLL_INTERVAL   = 5          # giây giữa 2 lần poll
 LOOKBACK_SEC    = 15         # Windows event lookback window
-ALERT_THRESHOLD = 60         # Score >= này thì in cảnh báo
+ALERT_THRESHOLD = 60         # Score >= này thì in cảnh báo & tự động ngăn chặn
 CRITICAL_SCORE  = 90         # Score >= này thì in cảnh báo đỏ nháy
+LIVE_ENFORCE    = os.getenv("GLOBALBAN_LIVE_ENFORCE", "0").strip() in {"1", "true", "yes"}
 
 # Kênh Windows Event Log cần giám sát
 LOG_CHANNELS = [
@@ -74,8 +82,11 @@ def _banner() -> None:
     print(C.RESET)
 
 
-def _print_alert(candidate: RiskCandidate) -> None:
-    """In cảnh báo màu ra console."""
+def _print_alert(
+    candidate: RiskCandidate,
+    preventions: tuple[AutonomousPreventionResult, ...] = (),
+) -> None:
+    """In cảnh báo màu và kết quả AI Agent tự động ngăn chặn ra console."""
     is_critical = candidate.score >= CRITICAL_SCORE
     color = C.RED if is_critical else C.YELLOW
     label = f"{C.BLINK}🚨 CRITICAL" if is_critical else "⚠️  WARNING"
@@ -89,11 +100,23 @@ def _print_alert(candidate: RiskCandidate) -> None:
     print(f"  {C.BOLD}Events  :{C.RESET} {candidate.event_ids}")
     for reason in candidate.reasons:
         print(f"  {C.BOLD}→{C.RESET} {reason}")
+    if preventions:
+        print(f"  {C.GREEN}{C.BOLD}🛡️ AI AGENT TỰ ĐỘNG NGĂN CHẶN ({len(preventions)} hành động):{C.RESET}")
+        for p in preventions:
+            print(f"     {C.GREEN}✓ [{p.action_type.upper()}]{C.RESET} {p.target} → {p.message}")
     print(f"{color}{'─'*66}{C.RESET}\n")
 
 
-def _write_audit(candidate: RiskCandidate) -> None:
-    """Ghi cảnh báo vào file JSONL để app.py đọc hiển thị."""
+def _write_audit(
+    candidate: RiskCandidate,
+    preventions: tuple[AutonomousPreventionResult, ...] = (),
+) -> None:
+    """Ghi cảnh báo kèm hành động tự động ngăn chặn của AI Agent vào file JSONL."""
+    prevention_list = [p.to_dict() for p in preventions]
+    prevention_summary = [
+        f"[ĐÃ TỰ ĐỘNG NGĂN CHẶN: {p.action_type}] {p.target}" for p in preventions
+    ]
+    reasons_with_prevention = list(candidate.reasons) + prevention_summary
     record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "event": "LIVE_ALERT",
@@ -101,11 +124,21 @@ def _write_audit(candidate: RiskCandidate) -> None:
         "host": candidate.host,
         "username": candidate.username,
         "event_ids": list(candidate.event_ids),
-        "reasons": list(candidate.reasons),
+        "reasons": reasons_with_prevention,
         "severity": "CRITICAL" if candidate.score >= CRITICAL_SCORE else "HIGH",
+        "auto_prevented": bool(preventions),
+        "prevention_actions": prevention_list,
     }
     with AUDIT_PATH.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    if preventions:
+        action_logger = AuditLogger(ACTION_AUDIT)
+        for p in preventions:
+            action_logger.record(
+                "autonomous_prevention_executed",
+                score=candidate.score,
+                **p.to_dict(),
+            )
 
 
 def _write_audit_event(
@@ -145,6 +178,33 @@ def main() -> None:
         baseline = BehaviorBaseline(warmup_events=20)
 
     correlator = SequenceCorrelator(window_seconds=300, baseline=baseline)
+    blocker = IPBlocker(
+        command_template=(
+            "netsh",
+            "advfirewall",
+            "firewall",
+            "add",
+            "rule",
+            "name=GlobalBan-AutoBlock-{ip}",
+            "dir=in",
+            "action=block",
+            "remoteip={ip}",
+            "enable=yes",
+        ),
+        rollback_command_template=(
+            "netsh",
+            "advfirewall",
+            "firewall",
+            "delete",
+            "rule",
+            "name=GlobalBan-AutoBlock-{ip}",
+        ),
+        dry_run=not LIVE_ENFORCE,
+    )
+    enforcer = ActionEnforcer(
+        blocker=blocker,
+        gate=PolicyGate(policy=PolicyGuard(), minimum_risk_score=ALERT_THRESHOLD),
+    )
 
     # 2. Khởi tạo counter
     total_events = 0
@@ -213,12 +273,18 @@ def main() -> None:
                     event_time=ev.timestamp.isoformat(),
                 )
 
-            # Chấm điểm UEBA + Correlator
+            # Chấm điểm UEBA + Correlator -> AI Agent tự động ngăn chặn ngay lập tức
             candidate = correlator.add(ev)
             if candidate is not None and candidate.score >= ALERT_THRESHOLD:
                 total_alerts += 1
-                _print_alert(candidate)
-                _write_audit(candidate)
+                preventions = enforcer.auto_prevent(
+                    (ev,),
+                    risk_score=candidate.score,
+                    reasons=candidate.reasons,
+                    source_ip=candidate.source_ip,
+                )
+                _print_alert(candidate, preventions)
+                _write_audit(candidate, preventions)
 
             # In thống kê định kỳ mỗi 100 events
             if total_events % 100 == 0:

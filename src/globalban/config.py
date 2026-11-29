@@ -81,8 +81,20 @@ class AuditConfig:
 @dataclass(frozen=True, slots=True)
 class AIConfig:
     enabled: bool = False
-    base_url: str = "https://api.openai.com/v1"
-    model: str = "gpt-4o-mini"
+    provider: str = "ollama"
+    base_url: str = "http://localhost:11434/v1"
+    model: str = "qwen2.5:7b-instruct"
+
+
+@dataclass(frozen=True, slots=True)
+class HardwareConfig:
+    os: str = "Windows 11 Pro 64-bit (10.0.26200)"
+    device_model: str = "Dell Inc. Latitude 5430"
+    cpu: str = "12th Gen Intel(R) Core(TM) i7-1255U (10 Cores, 12 Threads)"
+    ram_gb: int = 16
+    gpu: str = "Intel(R) UHD Graphics (Shared Memory)"
+    local_ai_runtime: str = "Ollama / LM Studio (100% Local Inference)"
+    open_models: tuple[str, ...] = ("qwen2.5:7b-instruct", "llama3.1:8b-instruct")
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +110,7 @@ class AppConfig:
     actions: ActionsConfig = field(default_factory=ActionsConfig)
     audit: AuditConfig = field(default_factory=AuditConfig)
     ai: AIConfig = field(default_factory=AIConfig)
+    hardware: HardwareConfig = field(default_factory=HardwareConfig)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
 
 
@@ -122,6 +135,7 @@ def load_config(path: str | Path) -> AppConfig:
     actions = _section(data, "actions")
     audit = _section(data, "audit")
     ai = _section(data, "ai")
+    hardware = _section(data, "hardware")
     notifications = _section(data, "notifications")
 
     config = AppConfig(
@@ -185,8 +199,21 @@ def load_config(path: str | Path) -> AppConfig:
         audit=AuditConfig(path=str(audit.get("path", "globalban-audit.jsonl"))),
         ai=AIConfig(
             enabled=_bool_value(ai.get("enabled", False), "ai.enabled"),
-            base_url=str(ai.get("base_url", "https://api.openai.com/v1")),
-            model=str(ai.get("model", "gpt-4o-mini")),
+            provider=str(ai.get("provider", "ollama")),
+            base_url=str(ai.get("base_url", "http://localhost:11434/v1")),
+            model=str(ai.get("model", "qwen2.5:7b-instruct")),
+        ),
+        hardware=HardwareConfig(
+            os=str(hardware.get("os", "Windows 11 Pro 64-bit (10.0.26200)")),
+            device_model=str(hardware.get("device_model", "Dell Inc. Latitude 5430")),
+            cpu=str(hardware.get("cpu", "12th Gen Intel(R) Core(TM) i7-1255U (10 Cores, 12 Threads)")),
+            ram_gb=int(hardware.get("ram_gb", 16)),
+            gpu=str(hardware.get("gpu", "Intel(R) UHD Graphics (Shared Memory)")),
+            local_ai_runtime=str(hardware.get("local_ai_runtime", "Ollama / LM Studio (100% Local Inference)")),
+            open_models=_string_tuple(
+                hardware.get("open_models", ("qwen2.5:7b-instruct", "llama3.1:8b-instruct")),
+                "hardware.open_models",
+            ),
         ),
         notifications=NotificationsConfig(
             whatsapp_enabled=_bool_value(
@@ -207,6 +234,13 @@ def load_config(path: str | Path) -> AppConfig:
         raise ValueError("detection.baseline_warmup_events must be greater than zero")
     if not config.actions.firewall_command:
         raise ValueError("actions.firewall_command cannot be empty")
+    if any(
+        cloud in config.ai.base_url.lower()
+        for cloud in ("googleapis.com", "openai.com", "anthropic.com", "cohere.ai")
+    ):
+        raise ValueError(
+            "ai.base_url must be a local Ollama (http://localhost:11434/v1) or LM Studio (http://localhost:1234/v1) endpoint; cloud APIs are not allowed"
+        )
     return config
 
 

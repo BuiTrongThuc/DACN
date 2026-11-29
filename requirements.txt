@@ -1,0 +1,4 @@
+# GlobalBan - Minimal Local-Only Python Dependencies
+# AI Local (Ollama / LM Studio) calls use Python's built-in urllib.request (zero cloud SDKs: no google-genai, no openai).
+PyYAML>=6.0
+pytest>=8.0

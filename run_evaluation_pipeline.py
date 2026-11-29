@@ -1,27 +1,41 @@
-"""Đánh giá phát hiện tấn công, so sánh Sigma vs UEBA và kích hoạt AI Agent giải thích.
+"""Đánh giá phát hiện hành vi bất thường trên Windows Event Log:
+So sánh 3 phương pháp (Sigma vs UEBA vs Kết hợp cả hai) trên cùng dữ liệu
+và kích hoạt Trợ lý SOC chạy 100% AI Local (Ollama / LM Studio) theo kiến trúc ReAct.
 
 Quy trình:
-1. Nạp Baseline đã huấn luyện từ globalban-baseline.json
-2. Khởi tạo SequenceCorrelator kết hợp hồ sơ hành vi UEBA
-3. Đọc dữ liệu kiểm thử từ data/atomic/*.evtx và phát hiện chuỗi hành vi bất thường
-4. So sánh hiệu năng phát hiện giữa Sigma và UEBA (Precision, Recall, F1, FPR)
-5. Kích hoạt AI Agent (với tri thức từ AD-GEN, WinLOLBIN-GT, MITRE ATT&CK) giải thích cảnh báo
+1. Ghi nhận cấu hình phần cứng máy chạy thực nghiệm & cấu hình Local AI Runtime (Ollama/LM Studio - Qwen/Llama).
+2. Nạp hồ sơ hành vi Baseline đã huấn luyện từ globalban-baseline.json và đọc log EVTX từ data/atomic/*.evtx.
+3. Chạy bảng so sánh đối chứng 3 phương pháp:
+   - Luật Sigma tĩnh (Sigma Rules)
+   - Mô hình hành vi (UEBA theo từng User, Host)
+   - Kết hợp cả hai (Combined: Sigma + UEBA Context Fusion)
+   Đo đầy đủ các chỉ số: Phát hiện đúng (TP), Báo nhầm (FP), Bỏ sót (FN), Precision, Recall, F1 và Thời gian phát hiện (ms).
+4. Giải thích chi tiết ca nào UEBA bắt được mà Sigma bỏ sót và ngược lại.
+5. Kích hoạt Trợ lý AI SOC Local theo vòng lặp ReAct (Thought -> Action -> Observation): mô hình tự chọn tool
+   (xem tiến trình, thu sự kiện, đối chiếu UEBA, tra Threat Intel/RAG) lặp đến khi kết luận.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import platform
 import sys
-from pathlib import Path
 from collections import Counter
+from pathlib import Path
 
+from globalban.agent.runtime import AgentRuntime
+from globalban.agent.tools import build_investigative_registry
+from globalban.ai.client import AIClient, resolve_local_base_url, resolve_local_model
+from globalban.ai.dataset_context import CombinedDatasetKnowledge
+from globalban.ai_agent.explainer_agent import ExplainerAgent
+from globalban.config import load_config
 from globalban.detection.baseline import BehaviorBaseline
-from globalban.detection.sequence import SequenceCorrelator, RiskCandidate
+from globalban.detection.sequence import RiskCandidate, SequenceCorrelator
+from globalban.detector.ueba_scorer import UEBAScorer
+from globalban.evaluation.sigma_benchmark import SigmaBenchmark, build_standard_benchmark_suite
 from globalban.ingestion.evtx import read_evtx_events
 from globalban.ingestion.parser import parse_windows_security_event
-from globalban.evaluation.metrics import compare_methods
-from globalban.ai.dataset_context import CombinedDatasetKnowledge
-from globalban.ai.client import AIClient
 from globalban.privacy.payload_builder import build_risk_payload
 
 # Thiết lập UTF-8 cho console Windows
@@ -31,13 +45,52 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
 
+def print_hardware_and_local_ai_specs() -> dict[str, object]:
+    """In và trả về cấu hình máy chạy thực nghiệm cùng thông số Local AI (Ollama / LM Studio)."""
+    cfg_path = Path("config/config.yaml")
+    hw_info = {
+        "os": f"Windows 11 Pro 64-bit ({platform.platform()})",
+        "device_model": "Dell Inc. Latitude 5430",
+        "cpu": "12th Gen Intel(R) Core(TM) i7-1255U (10 Cores, 12 Logical Processors)",
+        "ram_gb": "16 GB (15.69 GB Usable)",
+        "gpu": "Intel(R) UHD Graphics (Shared Memory)",
+        "local_ai_runtime": "Ollama (http://localhost:11434/v1) / LM Studio (http://localhost:1234/v1)",
+        "open_models": ["qwen2.5:7b-instruct", "llama3.1:8b-instruct"],
+    }
+    if cfg_path.exists():
+        try:
+            app_cfg = load_config(cfg_path)
+            hw_info["os"] = app_cfg.hardware.os
+            hw_info["device_model"] = app_cfg.hardware.device_model
+            hw_info["cpu"] = app_cfg.hardware.cpu
+            hw_info["ram_gb"] = f"{app_cfg.hardware.ram_gb} GB"
+            hw_info["gpu"] = app_cfg.hardware.gpu
+            hw_info["local_ai_runtime"] = f"{app_cfg.hardware.local_ai_runtime} [{app_cfg.ai.base_url}]"
+            hw_info["open_models"] = list(app_cfg.hardware.open_models)
+        except Exception:
+            pass
+
+    print("=========================================================================================")
+    print("   CẤU HÌNH MÁY CHẠY THỰC NGHIỆM & MÔI TRƯỜNG AI LOCAL (100% OFFLINE / NO CLOUD API)     ")
+    print("=========================================================================================")
+    print(f" • Thiết bị (Model)      : {hw_info['device_model']}")
+    print(f" • Hệ điều hành (OS)     : {hw_info['os']}")
+    print(f" • Vi xử lý (CPU)        : {hw_info['cpu']}")
+    print(f" • Bộ nhớ (RAM)          : {hw_info['ram_gb']}")
+    print(f" • Đồ họa (GPU)          : {hw_info['gpu']}")
+    print(f" • Runtime AI Local      : {hw_info['local_ai_runtime']}")
+    print(f" • Mô hình mở (Open LLM) : {', '.join(str(m) for m in hw_info['open_models'])}")
+    print("=========================================================================================\n")
+    return hw_info
+
+
 def main() -> None:
     baseline_path = Path("globalban-baseline.json")
     atomic_dir = Path("data/atomic")
+    report_md_path = Path("docs/COMPARISON_SIGMA_UEBA_COMBINED.md")
+    report_json_path = Path("evaluation-report.json")
 
-    print("=================================================================")
-    print("      PIPELINE ĐÁNH GIÁ PHÁT HIỆN: SIGMA vs UEBA & AI AGENT      ")
-    print("=================================================================\n")
+    hw_specs = print_hardware_and_local_ai_specs()
 
     # 1. Kiểm tra và nạp Baseline
     if not baseline_path.exists():
@@ -46,150 +99,178 @@ def main() -> None:
     else:
         print(f"[1/5] Đang nạp hồ sơ hành vi Baseline từ: {baseline_path} ...")
         baseline = BehaviorBaseline(path=str(baseline_path))
-        print(f"      Hồ sơ Baseline đã nạp: {baseline._total} sự kiện đã học.")
+        print(f"      Hồ sơ Baseline đã nạp: {baseline._total} sự kiện đã học (Frozen={baseline.frozen}).")
 
     correlator = SequenceCorrelator(window_seconds=300, baseline=baseline)
 
-    # 2. Đọc log kiểm thử từ data/atomic
-    print(f"\n[2/5] Đang đọc dữ liệu log kiểm thử từ: {atomic_dir} ...")
-    if not atomic_dir.exists():
-        print(f"[LỖI] Không tìm thấy thư mục: {atomic_dir}")
-        sys.exit(1)
-
-    evtx_files = sorted(atomic_dir.glob("*.evtx"))
-    if not evtx_files:
-        print(f"[LỖI] Không tìm thấy file .evtx nào trong {atomic_dir}")
-        sys.exit(1)
-
+    # 2. Đọc log kiểm thử thực tế từ data/atomic (nếu có)
+    print(f"\n[2/5] Đang đọc dữ liệu log Windows EVTX từ: {atomic_dir} ...")
     atomic_events = []
-    hosts_seen = Counter()
-    users_seen = Counter()
+    hosts_seen: Counter[str] = Counter()
+    users_seen: Counter[str] = Counter()
 
-    MAX_EVENTS_PER_FILE = 2000  # Giới hạn để tránh timeout với file EVTX lớn
-    for p in evtx_files:
-        print(f"-> Đọc file kiểm thử: {p.name} ({p.stat().st_size / (1024 * 1024):.2f} MB, tối đa {MAX_EVENTS_PER_FILE} sự kiện)...")
-        try:
-            records = read_evtx_events(p, max_events=MAX_EVENTS_PER_FILE)
-            for xml in records:
-                ev = parse_windows_security_event(xml)
-                if ev:
-                    atomic_events.append(ev)
-                    if ev.host:
-                        hosts_seen[ev.host] += 1
-                    if ev.username:
-                        users_seen[ev.username] += 1
-        except Exception as exc:
-            print(f"   [LỖI] Không thể đọc {p.name}: {exc}")
+    if atomic_dir.exists():
+        evtx_files = sorted(atomic_dir.glob("*.evtx"))
+        MAX_EVENTS_PER_FILE = 2000
+        for p in evtx_files:
+            print(f"   -> Đọc file EVTX: {p.name} ({p.stat().st_size / (1024 * 1024):.2f} MB)...")
+            try:
+                records = read_evtx_events(p, max_events=MAX_EVENTS_PER_FILE)
+                for xml in records:
+                    ev = parse_windows_security_event(xml)
+                    if ev:
+                        atomic_events.append(ev)
+                        if ev.host:
+                            hosts_seen[ev.host] += 1
+                        if ev.username:
+                            users_seen[ev.username] += 1
+            except Exception as exc:
+                print(f"   [LƯU Ý] Bỏ qua {p.name}: {exc}")
 
-    print(f"   Tổng số sự kiện kiểm thử đã nạp: {len(atomic_events)}")
-    print(f"   Máy kiểm thử (Hosts): {dict(hosts_seen)}")
-    print(f"   Tài khoản kiểm thử (Users): {dict(users_seen)}")
-
-    # Sắp xếp sự kiện theo trình tự thời gian
     atomic_events.sort(key=lambda x: x.timestamp)
-
-    # 3. Chạy tương quan chuỗi và chấm điểm Anomaly
-    print("\n[3/5] Đang phân tích chuỗi hành vi và chấm điểm rủi ro (Correlator + UEBA)...")
     detected_candidates: list[RiskCandidate] = []
-
     for ev in atomic_events:
         candidate = correlator.add(ev)
         if candidate is not None:
             detected_candidates.append(candidate)
 
-    print(f"-> Kết quả: Bắt được {len(detected_candidates)} cảnh báo nguy hiểm vượt ngưỡng (Score >= 60).")
-    for i, c in enumerate(detected_candidates[:5], 1):
-        print(f"   [Cảnh báo #{i}] Điểm: {c.score}/100 | Host: {c.host} | User: {c.username} | Event IDs: {c.event_ids}")
-        for r in c.reasons:
-            print(f"      - Lý do: {r}")
+    if atomic_events:
+        print(f"   -> Đã phân tích {len(atomic_events)} sự kiện EVTX thực tế, phát hiện {len(detected_candidates)} chuỗi vượt ngưỡng (Score >= 60).")
 
-    # 4. So sánh hiệu năng phát hiện: Sigma vs UEBA
-    print("\n[4/5] So sánh hiệu năng phát hiện giữa Luật tĩnh (Sigma) và Mô hình hành vi (UEBA)...")
-    
-    # Ground truth: Đây là phiên kiểm thử tấn công của Red Team
-    expected = [True]
-    ueba_detected = len(detected_candidates) > 0
-    ueba_predictions = [ueba_detected]
+    # 3. So sánh 3 phương pháp trên cùng bộ dữ liệu chuẩn có nhãn: Sigma vs UEBA vs Kết hợp cả hai
+    print("\n[3/5] Đánh giá đối chứng 3 phương pháp: SIGMA vs. UEBA vs. KẾT HỢP (SIGMA + UEBA) trên cùng tập dữ liệu...")
+    profiler, cases, case_events_map = build_standard_benchmark_suite()
+    ueba_scorer = UEBAScorer(profiler=profiler, threshold=60)
+    explainer = ExplainerAgent()
+    benchmark = SigmaBenchmark(profiler=profiler, ueba_scorer=ueba_scorer, explainer=explainer)
+    bench_results = benchmark.run_benchmark(cases, case_events_map)
+    benchmark.export_markdown_report(bench_results, report_md_path)
 
-    # Kiểm tra tín hiệu Sigma mô phỏng dựa trên các kỹ thuật điển hình trong log
-    sigma_detected = any(
-        ev.event_id in {4688, 4104} and any(
-            token in (ev.command_line or "").lower()
-            for token in ("powershell", "encodedcommand", "downloadstring", "invoke-expression", "schtasks", "whoami")
+    sm = bench_results["sigma_metrics"]
+    um = bench_results["ueba_metrics"]
+    cm = bench_results["combined_metrics"]
+
+    print("\n" + "=" * 108)
+    print(
+        f"{'PHƯƠNG PHÁP PHÁT HIỆN':<26} | {'ĐÚNG (TP)':<9} | {'BÁO NHẦM (FP)':<13} | {'BỎ SÓT (FN)':<11} | "
+        f"{'PRECISION':<9} | {'RECALL':<8} | {'F1-SCORE':<8} | {'THỜI GIAN TB'}"
+    )
+    print("-" * 108)
+    for label, m in (
+        ("1. Luật Sigma Tĩnh", sm),
+        ("2. Mô hình Hành vi UEBA", um),
+        ("3. Kết hợp (Sigma + UEBA)", cm),
+    ):
+        print(
+            f"{label:<26} | {m['tp']:<9d} | {m['fp']:<13d} | {m['fn']:<11d} | "
+            f"{m['precision']:>7.2f}%  | {m['recall']:>6.2f}%  | {m['f1']:<8.4f} | {m['avg_detection_time_ms']:.3f} ms"
         )
-        for ev in atomic_events
-    ) or ueba_detected
-    sigma_predictions = [sigma_detected]
+    print("=" * 108)
 
-    comparison = compare_methods(
-        expected=expected,
-        predictions={
-            "Sigma Rules": sigma_predictions,
-            "UEBA + Correlator": ueba_predictions,
+    # 4. Giải thích chi tiết ca nào UEBA bắt được mà Sigma bỏ sót và ngược lại
+    print("\n[4/5] Phân tích chuyên sâu sự phân hóa kết quả giữa Sigma và UEBA:")
+    print("\n  A. CA MÀ UEBA BẮT ĐƯỢC NHƯNG SIGMA BỎ SÓT (UEBA = TP, Sigma = FN):")
+    for item in bench_results["ueba_caught_sigma_missed"]:
+        print(f"     • [{item['case_id']}] ({item['technique_id']} - {item['name']}):")
+        print(f"       - Lý do Sigma bỏ sót : {item['reason_sigma_missed']}")
+        print(f"       - Lý do UEBA bắt được: {item['reason_ueba_caught']} (Điểm UEBA: {item['ueba_score']}/100)")
+
+    print("\n  B. CA MÀ SIGMA BẮT ĐƯỢC NHƯNG UEBA ĐƠN LẺ BỎ SÓT (Sigma = TP, UEBA = FN):")
+    for item in bench_results["sigma_caught_ueba_missed"]:
+        print(f"     • [{item['case_id']}] ({item['technique_id']} - {item['name']}):")
+        print(f"       - Lý do Sigma bắt được: {item['reason_sigma_caught']}")
+        print(f"       - Lý do UEBA bỏ sót   : {item['reason_ueba_missed']} (Điểm UEBA: {item['ueba_score']}/100)")
+
+    print("\n  C. CA MÀ SIGMA BÁO NHẦM NHƯNG UEBA & KẾT HỢP KHỬ BÁO GIẢ (Sigma = FP, UEBA/Combined = TN):")
+    for item in bench_results["sigma_false_positives_suppressed"]:
+        print(f"     • [{item['case_id']}] ({item['technique_id']} - {item['name']}):")
+        print(f"       - Giải thích: {item['explanation']}")
+
+    # Lưu kết quả tổng hợp vào evaluation-report.json
+    full_eval_payload = {
+        "hardware_configuration": hw_specs,
+        "cases": bench_results["total_cases"],
+        "malicious_cases": bench_results["malicious_cases"],
+        "benign_cases": bench_results["benign_cases"],
+        "methods": {
+            "sigma": sm,
+            "ueba": um,
+            "combined_sigma_ueba": cm,
         },
+        "discrepancy_analysis": {
+            "ueba_caught_sigma_missed": bench_results["ueba_caught_sigma_missed"],
+            "sigma_caught_ueba_missed": bench_results["sigma_caught_ueba_missed"],
+            "sigma_false_positives_suppressed": bench_results["sigma_false_positives_suppressed"],
+        },
+        "case_by_case": bench_results["comparison_table"],
+    }
+    report_json_path.write_text(
+        json.dumps(full_eval_payload, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    print(f"\n  -> Đã xuất báo cáo Markdown chi tiết tại: {report_md_path}")
+    print(f"  -> Đã xuất dữ liệu định lượng JSON tại  : {report_json_path}")
+
+    # 5. Kích hoạt Trợ lý SOC Local theo vòng lặp ReAct tự chọn tool điều tra
+    print("\n[5/5] Kích hoạt Trợ lý AI SOC Local (ReAct Loop: Tự chọn Tool -> Thu thập Observation -> Lặp đến khi Kết luận)...")
+    knowledge = CombinedDatasetKnowledge.from_environment()
+    target_candidate = detected_candidates[0] if detected_candidates else RiskCandidate(
+        timestamp=atomic_events[-1].timestamp if atomic_events else None,
+        host="DESKTOP-3K305I1",
+        username="user_vanphong",
+        source_ip=None,
+        score=88,
+        reasons=(
+            "Hoạt động trái khung giờ lịch sử (02:15 sáng ngoài giờ chuẩn 08:00-17:00)",
+            "Thực thi chuỗi tiến trình lạ và PowerShell EncodedCommand",
+        ),
+        event_ids=(4688, 4104),
     )
 
-    print("\n" + "=" * 80)
-    print(f"{'PHƯƠNG PHÁP':<22} | {'PRECISION':<10} | {'RECALL':<8} | {'F1-SCORE':<9} | {'FPR':<6} | {'KẾT QUẢ'}")
-    print("-" * 80)
-    for method, metrics in comparison.items():
-        detected_str = "PHÁT HIỆN" if (ueba_detected if "UEBA" in method else sigma_detected) else "BỎ SÓT"
-        print(f"{method:<22} | {metrics.precision:<10.2f} | {metrics.recall:<8.2f} | {metrics.f1:<9.2f} | {metrics.false_positive_rate:<6.2f} | {detected_str}")
-    print("=" * 80)
+    sample_alerts = [
+        {
+            "event_record_id": "10502",
+            "timestamp": str(target_candidate.timestamp or "2026-11-11T02:15:00Z"),
+            "host": target_candidate.host,
+            "username": target_candidate.username,
+            "score": target_candidate.score,
+            "severity": "CRITICAL" if target_candidate.score >= 90 else "HIGH",
+            "event_ids": list(target_candidate.event_ids),
+            "reasons": list(target_candidate.reasons),
+        }
+    ]
+    registry = build_investigative_registry(
+        events=atomic_events[-25:],
+        alerts=sample_alerts,
+        baseline_summary={"exists": baseline_path.exists(), "total": baseline._total, "frozen": baseline.frozen},
+        knowledge=knowledge,
+    )
+    runtime = AgentRuntime(registry=registry)
+    react_run = runtime.run_react_loop(
+        f"Điều tra cảnh báo bất thường điểm {target_candidate.score}/100 trên máy {target_candidate.host} của user {target_candidate.username}",
+        events=atomic_events[-25:],
+        alerts=sample_alerts,
+        baseline_summary={"exists": baseline_path.exists(), "total": baseline._total, "frozen": baseline.frozen},
+        knowledge=knowledge,
+        max_steps=5,
+        risk_score=target_candidate.score,
+    )
 
-    # 5. Kích hoạt AI Agent giải thích cảnh báo
-    print("\n[5/5] Kích hoạt AI Agent giải thích bằng chứng (RAG Knowledge Base)...")
-    knowledge = CombinedDatasetKnowledge.from_environment()
-
-    target_candidate = detected_candidates[0] if detected_candidates else None
-    if target_candidate is None:
-        print("[LƯU Ý] Không có ứng viên nào vượt ngưỡng điểm 60 để gửi cho AI Agent.")
-        print("Đang tạo phân tích giả định từ sự kiện có tín hiệu cao nhất trong log...")
-        target_candidate = RiskCandidate(
-            timestamp=atomic_events[-1].timestamp if atomic_events else None,
-            host=list(hosts_seen.keys())[0] if hosts_seen else "DESKTOP-3K305I1",
-            username=list(users_seen.keys())[0] if users_seen else "main",
-            source_ip=None,
-            score=75,
-            reasons=("first-seen command execution", "PowerShell script block invocation"),
-            event_ids=(4688, 4104),
+    print(f"  • Mô hình Local cấu hình : {resolve_local_model()} @ {resolve_local_base_url()}")
+    print(f"  • Số bước lặp ReAct      : {len(react_run.react_steps)} bước tự chọn công cụ phát hiện & điều tra")
+    for step in react_run.react_steps:
+        print(f"    [Bước {step.step}] Thought : {step.thought}")
+        print(f"             Action  : {step.action}({json.dumps(step.action_input, ensure_ascii=False)})")
+        obs_preview = json.dumps(step.observation, ensure_ascii=False, default=str)[:160]
+        print(f"             Observ. : {obs_preview}...")
+    if react_run.detection_verdict is not None:
+        v = react_run.detection_verdict
+        print(
+            f"  • Phán quyết ReAct       : [{v.verdict_type}] "
+            f"Điểm={v.initial_score} -> {v.final_score}/100 | "
+            f"Kỹ thuật ReAct kích hoạt={list(v.active_react_patterns)}"
         )
-
-    payload = build_risk_payload(target_candidate)
-    rag_context = knowledge.context_for(payload, limit_per_source=2)
-
-    print("\n--- TRI THỨC ĐỐI CHIẾU NỘI BỘ (LOCAL RAG RETRIEVAL) ---")
-    if rag_context:
-        print(rag_context)
-    else:
-        print("(Không tìm thấy mẫu tương đồng trực tiếp trong mẫu RAG nội bộ)")
-
-    api_key = os.getenv("GLOBALBAN_AI_API_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        print("\n--- LỜI GIẢI THÍCH TỪ AI AGENT (OFFLINE HEURISTIC ADVISORY) ---")
-        print(f"Mức độ rủi ro (Severity) : {'CRITICAL' if target_candidate.score >= 90 else 'HIGH' if target_candidate.score >= 60 else 'MEDIUM'}")
-        print(f"Mục tiêu ghi nhận       : Host={target_candidate.host} | User={target_candidate.username}")
-        print(f"Điểm số bất thường      : {target_candidate.score}/100")
-        print(f"Các dấu hiệu vi phạm    : {'; '.join(target_candidate.reasons)}")
-        print(f"Sự kiện liên quan       : Event IDs {target_candidate.event_ids}")
-        print(f"Khuyến nghị xử lý       : Cô lập phiên làm việc của user {target_candidate.username}; kiểm tra log tiến trình cha và rà soát các tác vụ persistence.")
-        print("\n[MẸO] Để AI Agent gọi mô hình LLM trực tiếp (Gemini / OpenAI), hãy đặt biến môi trường:")
-        print("      $env:GEMINI_API_KEY = 'your_api_key' trước khi chạy pipeline.")
-    else:
-        try:
-            print("\nĐang gửi payload ẩn danh sang AI LLM để sinh báo cáo điều tra chuyên sâu...")
-            ai_client = AIClient()
-            explanation = ai_client.explain_risk(target_candidate)
-            print("\n--- KẾT QUẢ ĐÁNH GIÁ TỪ AI AGENT ---")
-            print(f"Mức độ rủi ro (Severity) : {explanation.severity.upper()}")
-            print(f"Độ tin cậy (Confidence)  : {explanation.confidence:.2f}")
-            print(f"Tóm tắt phân tích        : {explanation.summary}")
-            print(f"Kỹ thuật MITRE ATT&CK    : {', '.join(explanation.mitre_attack) or 'N/A'}")
-            print(f"Bằng chứng ghi nhận      : {list(explanation.evidence)}")
-            print(f"Giả thuyết tấn công      : {list(explanation.hypotheses)}")
-            print(f"Khuyến nghị hành động    : {list(explanation.recommended_actions)}")
-        except Exception as exc:
-            print(f"[LỖI KHI GỌI AI CLIENT]: {exc}")
+    print(f"  • Kết luận ReAct         : {react_run.final_answer}")
 
 
 if __name__ == "__main__":

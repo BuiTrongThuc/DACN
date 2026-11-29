@@ -1,9 +1,10 @@
-"""Deterministic tool selection for the AI agent.
+"""Deterministic tool and autonomous prevention selection for the AI agent.
 
-The router chooses investigation tools from observed evidence. It does not
-execute tools and it never lets model text invent a command or module name.
+The router chooses investigation and prevention tools from observed evidence,
+and builds concrete autonomous prevention actions when abnormal behavior is detected.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -20,12 +21,241 @@ class ToolPlan:
     behavioral_indicators: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class PreventionAction:
+    """Concrete defensive action selected autonomously by the AI Agent."""
+
+    action_type: str  # "block_ip", "terminate_process", "disable_scheduled_task", "disable_service", "disable_user_account", "containment_alert"
+    target: str
+    command: tuple[str, ...]
+    reason: str
+    mitre_attack: tuple[str, ...] = ()
+
+
+_PROTECTED_PROCESS_NAMES = frozenset(
+    {
+        "system",
+        "Idle",
+        "smss.exe",
+        "csrss.exe",
+        "wininit.exe",
+        "services.exe",
+        "lsass.exe",
+        "svchost.exe",
+        "winlogon.exe",
+        "explorer.exe",
+        "dwm.exe",
+        "spoolsv.exe",
+        "python.exe",
+        "pythonw.exe",
+    }
+)
+
+_PROTECTED_USERS = frozenset(
+    {
+        "system",
+        "local service",
+        "network service",
+        "administrator",
+        "defaultaccount",
+        "wdagutilityaccount",
+        "guest",
+        "main",
+        "admin",
+        "unknown",
+        "-",
+    }
+)
+
+
+def choose_prevention_actions(
+    events: Iterable[WindowsEvent],
+    *,
+    risk_score: int = 0,
+    reasons: Iterable[str] = (),
+) -> tuple[PreventionAction, ...]:
+    """Automatically determine concrete prevention actions to stop detected abnormal behavior."""
+    observed = tuple(events)
+    if risk_score < 60 and not observed:
+        return ()
+
+    reason_text = "; ".join(reasons) or f"Autonomous AI Agent prevention (risk_score={risk_score})"
+    plan = choose_tools(observed, risk_score=max(risk_score, 60))
+    actions: list[PreventionAction] = []
+    seen_keys: set[tuple[str, str]] = set()
+
+    for event in observed:
+        # 1. Network / IP anomaly -> Automatically block offending IP on Windows Firewall
+        if event.source_ip is not None:
+            ip_str = str(event.source_ip)
+            key = ("block_ip", ip_str)
+            if key not in seen_keys and not event.source_ip.is_loopback:
+                seen_keys.add(key)
+                actions.append(
+                    PreventionAction(
+                        action_type="block_ip",
+                        target=ip_str,
+                        command=(
+                            "netsh",
+                            "advfirewall",
+                            "firewall",
+                            "add",
+                            "rule",
+                            f"name=GlobalBan-AutoBlock-{ip_str}",
+                            "dir=in",
+                            "action=block",
+                            f"remoteip={ip_str}",
+                            "enable=yes",
+                        ),
+                        reason=f"Tự động chặn IP nguồn bất thường {ip_str} ({reason_text})",
+                        mitre_attack=plan.mitre_attack,
+                    )
+                )
+
+        # 2. Malicious Process / Script Execution (Event 4688, 4104, Sysmon 1) -> Terminate process
+        cmd_line = (event.command_line or "").strip()
+        exe_path = (event.executable or "").strip()
+        proc_id = (event.process_id or "").strip()
+        exe_basename = exe_path.replace("/", "\\").split("\\")[-1].lower() if exe_path else ""
+        if not exe_basename and cmd_line:
+            first_token = cmd_line.split()[0].strip("\"'").replace("/", "\\").split("\\")[-1].lower()
+            if first_token.endswith(".exe"):
+                exe_basename = first_token
+            elif any(tok in cmd_line.lower() for tok in ("-enc", "encodedcommand", "invoke-expression", "downloadstring")):
+                exe_basename = "powershell.exe"
+
+        is_suspicious_process = event.event_id in {1, 4688, 4104} and (
+            risk_score >= 60
+            or bool(plan.behavioral_indicators)
+            or any(
+                tok in f"{cmd_line} {exe_path}".lower()
+                for tok in (
+                    "-enc",
+                    "encodedcommand",
+                    "invoke-expression",
+                    "downloadstring",
+                    "invoke-webrequest",
+                    "certutil",
+                    "bitsadmin",
+                    "mshta",
+                    "rundll32",
+                    "regsvr32",
+                    "wevtutil",
+                    "clear-eventlog",
+                    "lsass",
+                    "\\temp\\",
+                    "\\appdata\\",
+                    "\\public\\",
+                )
+            )
+        )
+        if is_suspicious_process:
+            if proc_id and proc_id not in {"0", "4", "-"}:
+                pid_val = str(int(proc_id, 16)) if proc_id.lower().startswith("0x") else proc_id
+                key = ("terminate_process", f"PID:{pid_val}")
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    actions.append(
+                        PreventionAction(
+                            action_type="terminate_process",
+                            target=f"PID {pid_val} ({exe_basename or 'suspicious_process'})",
+                            command=("taskkill", "/F", "/PID", pid_val),
+                            reason=f"Tự động chấm dứt tiến trình bất thường PID {pid_val} ({reason_text})",
+                            mitre_attack=plan.mitre_attack,
+                        )
+                    )
+            elif exe_basename and exe_basename not in _PROTECTED_PROCESS_NAMES:
+                key = ("terminate_process", exe_basename)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    actions.append(
+                        PreventionAction(
+                            action_type="terminate_process",
+                            target=exe_basename,
+                            command=("taskkill", "/F", "/IM", exe_basename),
+                            reason=f"Tự động ngăn chặn và dừng tiến trình {exe_basename} ({reason_text})",
+                            mitre_attack=plan.mitre_attack,
+                        )
+                    )
+
+        # 3. Persistence via Scheduled Task (Event 4698, 4702 or schtasks command)
+        task_name = (event.fields.get("TaskName") or "").strip()
+        if not task_name and "schtasks" in cmd_line.lower():
+            match = re.search(r"/tn\s+[\"']?([^\"'\s]+)[\"']?", cmd_line, re.IGNORECASE)
+            if match:
+                task_name = match.group(1)
+        if event.event_id in {4698, 4702} or task_name:
+            target_task = task_name or "\\GlobalBanSuspiciousTask"
+            key = ("disable_scheduled_task", target_task)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                actions.append(
+                    PreventionAction(
+                        action_type="disable_scheduled_task",
+                        target=target_task,
+                        command=("schtasks", "/Delete", "/TN", target_task, "/F"),
+                        reason=f"Tự động xóa Scheduled Task bám trụ bất thường '{target_task}' ({reason_text})",
+                        mitre_attack=plan.mitre_attack or ("T1053.005",),
+                    )
+                )
+
+        # 4. Persistence via Windows Service (Event 7045)
+        service_name = (event.fields.get("ServiceName") or "").strip()
+        if event.event_id == 7045 or service_name:
+            target_service = service_name or "SuspiciousService"
+            key = ("disable_service", target_service)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                actions.append(
+                    PreventionAction(
+                        action_type="disable_service",
+                        target=target_service,
+                        command=("sc.exe", "stop", target_service),
+                        reason=f"Tự động dừng và vô hiệu hóa Service lạ '{target_service}' ({reason_text})",
+                        mitre_attack=plan.mitre_attack or ("T1543.003",),
+                    )
+                )
+
+        # 5. Unauthorized Account Creation / Privilege Escalation (Event 4720, 4728, 4732)
+        if event.event_id in {4720, 4728, 4732}:
+            target_user = (event.fields.get("TargetUserName") or event.username or "").strip()
+            if target_user and target_user.lower() not in _PROTECTED_USERS:
+                key = ("disable_user_account", target_user)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    actions.append(
+                        PreventionAction(
+                            action_type="disable_user_account",
+                            target=target_user,
+                            command=("net", "user", target_user, "/active:no"),
+                            reason=f"Tự động khóa tài khoản có hành vi leo thang đặc quyền '{target_user}' ({reason_text})",
+                            mitre_attack=plan.mitre_attack or ("T1136",),
+                        )
+                    )
+
+    # Fallback autonomous containment if risk_score >= 60 but no specific PID/IP/Task was extracted
+    if not actions and risk_score >= 60:
+        host_target = observed[-1].host if observed and observed[-1].host else "WINDOWS-HOST"
+        user_target = observed[-1].username if observed and observed[-1].username else "unknown"
+        actions.append(
+            PreventionAction(
+                action_type="terminate_process",
+                target=f"{host_target}:{user_target} (cô lập phiên bất thường)",
+                command=("taskkill", "/F", "/FI", f"USERNAME eq {user_target}", "/IM", "powershell.exe"),
+                reason=f"Tự động cô lập và chặn phiên thực thi bất thường trên {host_target} ({reason_text})",
+                mitre_attack=plan.mitre_attack,
+            )
+        )
+
+    return tuple(actions)
+
+
 def choose_tools(
     events: Iterable[WindowsEvent],
     *,
     risk_score: int = 0,
 ) -> ToolPlan:
-    """Select an allowlisted investigation plan from normalized evidence."""
+    """Select an allowlisted investigation and autonomous response plan from normalized evidence."""
     observed = tuple(events)
     event_ids = {event.event_id for event in observed}
     text = " ".join(
@@ -105,11 +335,14 @@ def choose_tools(
         hypotheses.append("network discovery or transfer")
         techniques.append("T1046" if event_ids & {3, 5156, 5157} else "T1105")
         reasons.append("network activity indicator observed")
+    if risk_score >= 60:
+        tools.extend(("policy_gate", "action_enforcer"))
+        reasons.append("abnormal behavior detected; autonomous prevention triggered")
     if risk_score >= 80:
         tools.append("ai_decision_engine")
         reasons.append("risk score requires structured AI assessment")
     if risk_score >= 90:
-        tools.extend(("policy_gate", "audit_rollback_manager"))
+        tools.extend(("policy_gate", "action_enforcer", "audit_rollback_manager"))
         reasons.append("high risk requires controlled response review")
 
     deduplicated_tools = tuple(dict.fromkeys(tools))

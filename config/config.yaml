@@ -41,7 +41,18 @@ audit:
   path: globalban-audit.jsonl
 ai:
   enabled: true
-  base_url: https://generativelanguage.googleapis.com/v1beta/openai
-  model: gemini-3.1-flash-lite
+  provider: ollama
+  base_url: http://localhost:11434/v1
+  model: qwen2.5:7b-instruct
+hardware:
+  os: Windows 11 Pro 64-bit (10.0.26200)
+  device_model: Dell Inc. Latitude 5430
+  cpu: 12th Gen Intel(R) Core(TM) i7-1255U (10 Cores, 12 Threads)
+  ram_gb: 16
+  gpu: Intel(R) UHD Graphics (Shared Memory)
+  local_ai_runtime: Ollama / LM Studio (100% Local Inference)
+  open_models:
+  - qwen2.5:7b-instruct
+  - llama3.1:8b-instruct
 notifications:
   whatsapp_enabled: false

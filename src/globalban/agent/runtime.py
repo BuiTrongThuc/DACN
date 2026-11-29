@@ -1,24 +1,128 @@
-"""Controlled runtime for executing an allowlisted investigation plan."""
+"""Controlled, autonomous, and ReAct-as-Detector iterative runtime for Windows Event Log anomaly detection.
+
+Implements 4 core ReAct-as-Detector capabilities:
+1. Grey-Zone Triage ReAct Detector (30 <= score < 60): Actively investigates grey-zone signals
+   (e.g. in-hours LOLBin execution like certutil -urlcache) via entity baseline rarity, RAG/LOLBin lookup,
+   and follow-up execution checks to promote true attacks to ALERT (>= 85) or demote benign actions.
+2. Cross-Channel Event Correlation ReAct: Links fragmented events across Security (4624/4688),
+   PowerShell (4104), Sysmon (1/3/13), and System (7045) using LogonId and ProcessId to uncover remote attacker IPs.
+3. Multi-Stage Kill-Chain Hunting ReAct: When an early tactic (e.g. Discovery T1033/T1016) is observed,
+   proactively hunts downstream tactics (Persistence via Registry Run Event 13 / Scheduled Task 4698 / Service 7045,
+   Collection, or C2) in the time window.
+4. Comparative Sigma vs. UEBA Verdict ReAct: Arbitrates conflicts when Sigma and UEBA disagree
+   (e.g. suppressing low-severity Sigma false positives on Developer accounts, or catching single-event
+   high-severity Sigma attacks like Event 1102 / LSASS MiniDump that happen in working hours).
+"""
 
 from __future__ import annotations
 
+import json
+import re
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 
-from globalban.agent.router import ToolPlan, choose_tools
-from globalban.agent.tools import ToolRegistry, ToolResult, empty_registry
+from globalban.agent.router import PreventionAction, ToolPlan, choose_prevention_actions, choose_tools
+from globalban.agent.tools import (
+    TOOL_SPECS,
+    ToolRegistry,
+    ToolResult,
+    build_investigative_registry,
+    empty_registry,
+)
 from globalban.audit.logger import AuditLogger
 from globalban.models.events import WindowsEvent
+
+
+@dataclass(frozen=True, slots=True)
+class ReActStep:
+    """One iteration of the ReAct (Reason + Act) detection & investigation loop."""
+
+    step: int
+    thought: str
+    action: str
+    action_input: dict[str, Any]
+    observation: Any
+
+
+@dataclass(frozen=True, slots=True)
+class ReActDetectionVerdict:
+    """Active detection verdict produced by the ReAct-as-Detector loop."""
+
+    initial_score: int
+    final_score: int
+    is_anomaly: bool
+    verdict_type: str  # "GREY_ZONE_PROMOTED", "FALSE_POSITIVE_SUPPRESSED", "KILL_CHAIN_DETECTED", "CROSS_CHANNEL_CORRELATED", "SIGMA_CRITICAL_CONFIRMED", "CONFIRMED_ANOMALY", "CONFIRMED_BENIGN"
+    active_react_patterns: tuple[str, ...]
+    correlated_source_ips: tuple[str, ...]
+    kill_chain_stages: tuple[str, ...]
+    mitre_techniques: tuple[str, ...]
+    rationale: str
 
 
 @dataclass(frozen=True, slots=True)
 class AgentRun:
     plan: ToolPlan
     results: tuple[ToolResult, ...]
+    prevention_actions: tuple[PreventionAction, ...] = ()
+    react_steps: tuple[ReActStep, ...] = ()
+    final_answer: str = ""
+    detection_verdict: ReActDetectionVerdict | None = None
+
+
+_REACT_TOOL_CATALOG_PROMPT = "\n".join(
+    f"- {spec.name}: {spec.description} | args={spec.parameters_hint}"
+    for spec in TOOL_SPECS
+    if not spec.requires_approval
+)
+
+REACT_SYSTEM_PROMPT = (
+    "You are an autonomous Local AI Windows Log Anomaly Detection Agent operating in a strict ReAct (Reason + Act) loop.\n"
+    "Your primary mission is ANOMALY DETECTION on Windows Event Logs by executing 4 ReAct detection strategies:\n"
+    "1. Grey-Zone Triage: When initial risk score is 30..59, check entity baseline rarity (behavioral_context_builder) and LOLBin intelligence (threat_intelligence_lookup) to promote stealthy attacks.\n"
+    "2. Cross-Channel Correlation: Trace LogonId and ParentProcessId across PowerShell (4104), Security (4624/4688), and Sysmon (1/3/13) using process_monitor and security_event_collector.\n"
+    "3. Multi-Stage Kill-Chain Hunting: After observing Discovery/Execution, proactively hunt Persistence (4698, 7045, Sysmon 13 Registry Run), Collection, or C2 in the window.\n"
+    "4. Sigma vs. UEBA Arbitration: Use anomaly_detection_engine and behavioral_context_builder to resolve conflicts between static Sigma rules and UEBA profiles.\n\n"
+    "Available read-only detection & investigation tools:\n"
+    f"{_REACT_TOOL_CATALOG_PROMPT}\n"
+    "- FINAL_ANSWER: Conclude the detection verdict once all evidence is verified.\n\n"
+    "Respond ONLY with a valid JSON object in this exact schema:\n"
+    '{"thought": "<reasoning about what evidence is missing or what was just found>", '
+    '"action": "<tool_name or FINAL_ANSWER>", '
+    '"action_input": {<tool arguments>}, '
+    '"final_answer": "<fill only when action is FINAL_ANSWER>"}'
+)
+
+
+def parse_react_decision(raw_text: str) -> dict[str, Any] | None:
+    """Parse a JSON or text ReAct decision (thought, action, action_input, final_answer) from local LLM output."""
+    if not raw_text:
+        return None
+    cleaned = raw_text.strip()
+    match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+    if match:
+        try:
+            obj = json.loads(match.group(0))
+            if isinstance(obj, dict) and ("action" in obj or "tool" in obj or "final_answer" in obj):
+                action = str(obj.get("action") or obj.get("tool") or "FINAL_ANSWER").strip()
+                thought = str(obj.get("thought") or obj.get("reasoning") or "Analyzing evidence.").strip()
+                action_input = obj.get("action_input") or obj.get("arguments") or {}
+                if not isinstance(action_input, dict):
+                    action_input = {}
+                final_answer = str(obj.get("final_answer") or obj.get("conclusion") or "").strip()
+                return {
+                    "thought": thought,
+                    "action": action,
+                    "action_input": action_input,
+                    "final_answer": final_answer,
+                }
+        except json.JSONDecodeError:
+            pass
+    return None
 
 
 class AgentRuntime:
-    """Plan first, then optionally invoke only registered tools."""
+    """Plan, execute ReAct-as-Detector multi-step loops, and run autonomous preventions."""
 
     def __init__(
         self,
@@ -49,6 +153,505 @@ class AgentRuntime:
         supplied = arguments or {}
         results = tuple(self._invoke(tool, supplied.get(tool, {}), approved) for tool in plan.tools)
         return AgentRun(plan, results)
+
+    def run_react_loop(
+        self,
+        query: str,
+        *,
+        events: Iterable[Any] = (),
+        alerts: Iterable[Mapping[str, Any]] = (),
+        raw_events: Iterable[Mapping[str, Any]] = (),
+        baseline_summary: Mapping[str, Any] | None = None,
+        entity_profiler: Any = None,
+        knowledge: Any = None,
+        threat_intel_client: Any = None,
+        llm_step_fn: Callable[[list[dict[str, str]]], str | None] | None = None,
+        max_steps: int = 5,
+        risk_score: int = 0,
+    ) -> AgentRun:
+        """Execute a genuine ReAct (Thought -> Action -> Observation) loop incorporating all 4 ReAct-as-Detector strategies."""
+        raw_items = list(events)
+        win_events = tuple(ev for ev in raw_items if isinstance(ev, WindowsEvent))
+        alert_list = [dict(a) for a in alerts]
+        raw_event_list = [dict(e) for e in raw_events] + [
+            dict(ev) for ev in raw_items if isinstance(ev, Mapping)
+        ]
+
+        active_registry = self._registry
+        probe = active_registry.invoke("process_monitor", {})
+        if not probe.ok and probe.error == "tool handler is not wired":
+            active_registry = build_investigative_registry(
+                events=raw_items,
+                alerts=alert_list,
+                raw_events=raw_event_list,
+                baseline_summary=baseline_summary,
+                entity_profiler=entity_profiler,
+                knowledge=knowledge,
+                threat_intel_client=threat_intel_client,
+            )
+
+        initial_score = risk_score or max((int(a.get("score", 0)) for a in alert_list), default=0)
+        steps: list[ReActStep] = []
+        tool_results: list[ToolResult] = []
+        chosen_tools: list[str] = []
+        final_conclusion = ""
+
+        messages: list[dict[str, str]] = [
+            {"role": "system", "content": REACT_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {
+                        "investigation_query": query,
+                        "initial_signal": {
+                            "alerts_count": len(alert_list),
+                            "events_count": len(win_events) + len(raw_event_list),
+                            "initial_risk_score": initial_score,
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+            },
+        ]
+
+        for step_idx in range(1, max_steps + 1):
+            decision: dict[str, Any] | None = None
+            if llm_step_fn is not None:
+                try:
+                    raw_reply = llm_step_fn(messages)
+                    decision = parse_react_decision(raw_reply or "")
+                except Exception:
+                    decision = None
+
+            if decision is None:
+                decision = self._local_react_detector_step(
+                    step_idx=step_idx,
+                    query=query,
+                    initial_score=initial_score,
+                    events=win_events,
+                    alerts=alert_list,
+                    raw_events=raw_event_list,
+                    previous_steps=steps,
+                )
+
+            thought = str(decision.get("thought") or f"Step {step_idx} detection reasoning.")
+            action = str(decision.get("action") or "FINAL_ANSWER").strip()
+            action_input = decision.get("action_input")
+            if not isinstance(action_input, dict):
+                action_input = {}
+
+            if action.upper() in {"FINAL_ANSWER", "FINISH", "CONCLUDE", "NONE"}:
+                final_conclusion = str(decision.get("final_answer") or thought)
+                self._record(
+                    "agent.react_conclude",
+                    step=step_idx,
+                    thought=thought,
+                    selected_tools=chosen_tools,
+                )
+                break
+
+            result = active_registry.invoke(action, action_input, approved=False)
+            tool_results.append(result)
+            if action not in chosen_tools:
+                chosen_tools.append(action)
+
+            obs_payload = result.output if result.ok else {"error": result.error}
+            react_step = ReActStep(
+                step=step_idx,
+                thought=thought,
+                action=action,
+                action_input=action_input,
+                observation=obs_payload,
+            )
+            steps.append(react_step)
+            self._record(
+                "agent.react_step",
+                step=step_idx,
+                thought=thought,
+                tool=action,
+                arguments=action_input,
+                ok=result.ok,
+                error=result.error,
+            )
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": json.dumps(
+                        {"thought": thought, "action": action, "action_input": action_input},
+                        ensure_ascii=False,
+                    ),
+                }
+            )
+            messages.append(
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {"observation": obs_payload},
+                        ensure_ascii=False,
+                        default=str,
+                    )[:2000],
+                }
+            )
+
+        verdict = self._synthesize_detection_verdict(
+            initial_score=initial_score,
+            steps=steps,
+        )
+        if not final_conclusion and steps:
+            final_conclusion = (
+                f"[{verdict.verdict_type}] Điểm ban đầu={verdict.initial_score}/100 -> "
+                f"Điểm sau ReAct={verdict.final_score}/100 ({'BẤT THƯỜNG' if verdict.is_anomaly else 'BÌNH THƯỜNG'}). "
+                f"{verdict.rationale}"
+            )
+
+        base_plan = choose_tools(win_events, risk_score=verdict.final_score)
+        merged_tools = tuple(dict.fromkeys(chosen_tools + list(base_plan.tools)))
+        merged_mitre = tuple(dict.fromkeys(list(verdict.mitre_techniques) + list(base_plan.mitre_attack)))
+        dynamic_plan = ToolPlan(
+            attack_hypotheses=base_plan.attack_hypotheses,
+            tools=merged_tools,
+            mitre_attack=merged_mitre,
+            requires_approval=base_plan.requires_approval,
+            reasons=base_plan.reasons + (verdict.rationale,),
+            behavioral_indicators=base_plan.behavioral_indicators,
+        )
+        return AgentRun(
+            plan=dynamic_plan,
+            results=tuple(tool_results),
+            react_steps=tuple(steps),
+            final_answer=final_conclusion,
+            detection_verdict=verdict,
+        )
+
+    @staticmethod
+    def _local_react_detector_step(
+        *,
+        step_idx: int,
+        query: str,
+        initial_score: int,
+        events: tuple[WindowsEvent, ...],
+        alerts: list[dict[str, Any]],
+        raw_events: list[dict[str, Any]],
+        previous_steps: list[ReActStep],
+    ) -> dict[str, Any]:
+        """Adaptive local ReAct-as-Detector policy implementing all 4 detection patterns:
+        1. Grey-Zone Triage & De-obfuscation
+        2. Cross-Channel Event Correlation (LogonId / ParentProcessId)
+        3. Multi-Stage Kill-Chain Hunting (Discovery -> Persistence / Collection / C2)
+        4. Comparative Sigma vs. UEBA Conflict Arbitration
+        """
+        used_actions = [s.action for s in previous_steps]
+        obs_by_action: dict[str, dict[str, Any]] = {
+            s.action: s.observation for s in previous_steps if isinstance(s.observation, dict)
+        }
+
+        target_host = ""
+        target_user = ""
+        if alerts:
+            target_host = str(alerts[-1].get("host") or "")
+            target_user = str(alerts[-1].get("username") or "")
+        elif events:
+            target_host = events[-1].host or ""
+            target_user = events[-1].username or ""
+        elif raw_events:
+            target_host = str(raw_events[-1].get("host") or "")
+            target_user = str(raw_events[-1].get("username") or "")
+
+        # ── Step 1: Process Monitor (Inspect process tree, decode Base64, extract LogonId & LOLBins) ──
+        if "process_monitor" not in used_actions:
+            return {
+                "thought": (
+                    "[ReAct Bước 1 - Truy vết Tiến trình & Giải mã] Kiểm tra cây tiến trình cha-con (Event 4688 / Sysmon 1), "
+                    "tự động giải mã Base64, trích xuất LogonId và nhận diện công cụ LOLBin."
+                ),
+                "action": "process_monitor",
+                "action_input": {"host": target_host, "username": target_user},
+            }
+
+        proc_obs = obs_by_action.get("process_monitor", {})
+        logon_ids = proc_obs.get("logon_ids") or []
+        lolbins = proc_obs.get("lolbin_indicators") or []
+        processes = proc_obs.get("processes") or []
+
+        # ── Step 2: Cross-Channel Correlation & Multi-Stage Kill-Chain Hunting ──
+        if "security_event_collector" not in used_actions:
+            if logon_ids:
+                thought = (
+                    f"[ReAct Bước 2 - Tương quan Đa kênh theo LogonId] Phát hiện LogonId={logon_ids[0]} từ tiến trình; "
+                    "truy ngược sang kênh Security (Event 4624/4625/4648) và Sysmon (Event 3/13) để tìm IP nguồn đăng nhập từ xa và hành vi cắm chốt."
+                )
+            else:
+                thought = (
+                    "[ReAct Bước 2 - Săn Chuỗi Kill-Chain Đa Giai Đoạn] Sau khi quan sát tiến trình thực thi/trinh sát, "
+                    "chủ động quét rộng sang các kênh Security, PowerShell (4104), Sysmon (Event 13 Registry Run, Event 3 Network) "
+                    "và System (7045 Service, 4698 Scheduled Task, 1102 Xóa log) để bắt chuỗi Kill-Chain."
+                )
+            return {
+                "thought": thought,
+                "action": "security_event_collector",
+                "action_input": {
+                    "event_ids": [1, 3, 10, 11, 13, 1102, 4104, 4624, 4625, 4648, 4688, 4698, 4702, 4720, 5156, 7045],
+                    "host": target_host,
+                    "username": target_user,
+                },
+            }
+
+        # ── Step 3: Grey-Zone Triage & Sigma vs. UEBA Conflict Arbitration ──
+        if "anomaly_detection_engine" not in used_actions:
+            mode = "grey_zone_triage" if 25 <= initial_score < 60 else "sigma_vs_ueba_arbitration"
+            return {
+                "thought": (
+                    f"[ReAct Bước 3 - Đối chứng Sigma vs. UEBA & Xử lý Vùng xám (mode={mode})] "
+                    "Chạy bộ kiểm tra đối chứng để phát hiện mâu thuẫn giữa Luật Sigma tĩnh và điểm hành vi UEBA."
+                ),
+                "action": "anomaly_detection_engine",
+                "action_input": {"mode": mode, "host": target_host, "username": target_user},
+            }
+
+        anom_obs = obs_by_action.get("anomaly_detection_engine", {})
+        conflict = str(anom_obs.get("sigma_ueba_conflict") or "none")
+
+        # ── Step 4: Behavioral Context Builder (Verify EntityProfile habit & executable rarity) ──
+        if "behavioral_context_builder" not in used_actions:
+            sample_exe = ""
+            if processes and isinstance(processes[-1], dict):
+                sample_exe = str(processes[-1].get("executable") or "")
+            return {
+                "thought": (
+                    f"[ReAct Bước 4 - Kiểm chứng Hồ sơ Thói quen UEBA (conflict={conflict})] "
+                    "Đối chiếu tiến trình và khung giờ với hồ sơ 5 ngày lịch sử của cặp (Host, User) "
+                    "để xác định đây là thao tác quen thuộc của Developer hay hành vi lần đầu xuất hiện (first-seen) trên nhân viên văn phòng."
+                ),
+                "action": "behavioral_context_builder",
+                "action_input": {"host": target_host, "username": target_user, "executable": sample_exe},
+            }
+
+        # ── Step 5: Threat Intelligence & Local RAG Lookup (WinLOLBIN-GT / AD-GEN / MITRE ATT&CK) ──
+        if "threat_intelligence_lookup" not in used_actions:
+            indicator = query[:120]
+            if lolbins and isinstance(lolbins[0], dict):
+                indicator = f"{lolbins[0].get('token', '')} {lolbins[0].get('mitre_technique', '')}"
+            elif processes and isinstance(processes[-1], dict):
+                cmd = str(processes[-1].get("command_line") or "")
+                if cmd:
+                    indicator = cmd[:120]
+            return {
+                "thought": (
+                    "[ReAct Bước 5 - Tra cứu Threat Intel & Kho RAG Nội bộ] "
+                    "Đối chiếu chỉ báo dòng lệnh / LOLBin với kho WinLOLBIN-GT, AD-GEN và MITRE ATT&CK để khóa mã kỹ thuật tấn công."
+                ),
+                "action": "threat_intelligence_lookup",
+                "action_input": {"indicator": indicator},
+            }
+
+        return {
+            "thought": (
+                "Đã hoàn tất cả 4 cơ chế ReAct-as-Detector (Xử lý vùng xám, Tương quan đa kênh, "
+                "Săn chuỗi Kill-Chain và Phân xử mâu thuẫn Sigma vs. UEBA). Đủ bằng chứng ra phán quyết."
+            ),
+            "action": "FINAL_ANSWER",
+            "action_input": {},
+            "final_answer": "Completed 4-mode ReAct anomaly detection loop.",
+        }
+
+    @staticmethod
+    def _synthesize_detection_verdict(
+        *,
+        initial_score: int,
+        steps: list[ReActStep],
+    ) -> ReActDetectionVerdict:
+        """Combine observations from the 4 ReAct-as-Detector steps into an actionable detection verdict."""
+        obs_map: dict[str, dict[str, Any]] = {
+            s.action: s.observation for s in steps if isinstance(s.observation, dict)
+        }
+        proc_obs = obs_map.get("process_monitor", {})
+        sec_obs = obs_map.get("security_event_collector", {})
+        anom_obs = obs_map.get("anomaly_detection_engine", {})
+        ctx_obs = obs_map.get("behavioral_context_builder", {})
+        ti_obs = obs_map.get("threat_intelligence_lookup", {})
+
+        active_patterns: list[str] = []
+        mitre_list: list[str] = []
+        rationale_parts: list[str] = []
+
+        lolbins = proc_obs.get("lolbin_indicators") or []
+        decoded_b64 = proc_obs.get("decoded_base64_payloads") or []
+        logon_ids = proc_obs.get("logon_ids") or []
+        corr_ips = tuple(str(ip) for ip in (sec_obs.get("correlated_source_ips") or []))
+        kill_stages = tuple(str(st) for st in (sec_obs.get("kill_chain_stages_found") or []))
+
+        sigma_rules = anom_obs.get("sigma_matched_rules") or []
+        has_high_sigma = bool(anom_obs.get("has_high_confidence_sigma", False))
+        sigma_detected = bool(anom_obs.get("sigma_detected", False))
+
+        role = str(ctx_obs.get("user_role") or "general")
+        is_off_hours = bool(ctx_obs.get("is_off_hours_activity", False))
+        is_rare_exe = bool(ctx_obs.get("is_first_seen_or_rare_executable", False))
+
+        for lb in lolbins:
+            if isinstance(lb, dict) and lb.get("mitre_technique"):
+                mitre_list.append(str(lb["mitre_technique"]))
+        for sr in sigma_rules:
+            if isinstance(sr, dict) and sr.get("mitre_technique"):
+                mitre_list.append(str(sr["mitre_technique"]))
+
+        final_score = initial_score
+        verdict_type = "CONFIRMED_ANOMALY" if initial_score >= 60 else "CONFIRMED_BENIGN"
+
+        # ── Pattern 2: Cross-Channel Event Correlation ──
+        if logon_ids and corr_ips:
+            active_patterns.append("cross_channel_correlation")
+            final_score = max(final_score, 88)
+            rationale_parts.append(
+                f"Tương quan đa kênh qua LogonId={logon_ids[0]} nối sự kiện thực thi với phiên đăng nhập từ xa IP={corr_ips[0]}"
+            )
+            if "T1021" not in mitre_list:
+                mitre_list.append("T1021")
+
+        # ── Pattern 3: Multi-Stage Kill-Chain Hunting ──
+        if len(kill_stages) >= 2 or ("persistence" in kill_stages and (is_rare_exe or is_off_hours)):
+            active_patterns.append("multi_stage_kill_chain")
+            final_score = max(final_score, 90)
+            verdict_type = "KILL_CHAIN_DETECTED"
+            rationale_parts.append(
+                f"Phát hiện chuỗi Kill-Chain đa giai đoạn ({' -> '.join(kill_stages)}) trong cùng cửa sổ điều tra"
+            )
+
+        # ── Pattern 1: Grey-Zone Triage & De-obfuscation (30 <= initial_score < 60 or stealthy LOLBin) ──
+        if (lolbins or decoded_b64 or (is_rare_exe and is_off_hours)) and (
+            role == "vanphong" or is_rare_exe or decoded_b64
+        ):
+            if initial_score < 60:
+                active_patterns.append("grey_zone_triage_promotion")
+                if verdict_type != "KILL_CHAIN_DETECTED" or bool(lolbins):
+                    verdict_type = "GREY_ZONE_PROMOTED"
+            final_score = max(final_score, 85 if lolbins or decoded_b64 else 72)
+            rationale_parts.append(
+                "ReAct Grey-Zone Triage nâng điểm rủi ro do phát hiện tiến trình LOLBin/Base64 hiếm gặp lệch khỏi hồ sơ lịch sử"
+            )
+
+        # ── Pattern 4: Comparative Sigma vs. UEBA Verdict Resolution ──
+        if has_high_sigma and final_score < 60:
+            active_patterns.append("sigma_vs_ueba_arbitration_promote_critical_sigma")
+            final_score = max(final_score, 90)
+            verdict_type = "SIGMA_CRITICAL_CONFIRMED"
+            rule_names = ", ".join(str(r.get("id")) for r in sigma_rules if isinstance(r, dict))
+            rationale_parts.append(
+                f"Phân xử Sigma vs. UEBA: Dù diễn ra trong giờ làm việc, luật Sigma mức Critical/High ({rule_names}) xác nhận hành vi tấn công tức thời"
+            )
+        elif (
+            sigma_detected
+            and not has_high_sigma
+            and role == "dev"
+            and not is_off_hours
+            and not decoded_b64
+            and "persistence" not in kill_stages
+        ):
+            active_patterns.append("sigma_vs_ueba_arbitration_suppress_fp")
+            final_score = min(final_score, 20)
+            verdict_type = "FALSE_POSITIVE_SUPPRESSED"
+            rationale_parts.append(
+                "Phân xử Sigma vs. UEBA: Khử báo động giả (FP) của luật Sigma mức Low/Medium vì khớp thói quen lịch sử 5 ngày của Developer"
+            )
+
+        if verdict_type == "CONFIRMED_ANOMALY" and "cross_channel_correlation" in active_patterns:
+            verdict_type = "CROSS_CHANNEL_CORRELATED"
+
+        is_anomaly = final_score >= 60
+        if not rationale_parts:
+            rationale_parts.append(
+                "Xác nhận bất thường qua vòng lặp ReAct"
+                if is_anomaly
+                else "Hoạt động khớp hồ sơ bình thường sau khi kiểm tra ReAct"
+            )
+
+        return ReActDetectionVerdict(
+            initial_score=initial_score,
+            final_score=final_score,
+            is_anomaly=is_anomaly,
+            verdict_type=verdict_type,
+            active_react_patterns=tuple(dict.fromkeys(active_patterns)),
+            correlated_source_ips=corr_ips,
+            kill_chain_stages=kill_stages,
+            mitre_techniques=tuple(dict.fromkeys(mitre_list)),
+            rationale="; ".join(rationale_parts),
+        )
+
+    def run_autonomous(
+        self,
+        events: Iterable[WindowsEvent],
+        *,
+        risk_score: int = 0,
+        reasons: Iterable[str] = (),
+        enforcer: Any = None,
+    ) -> AgentRun:
+        """Fully autonomous AI Agent execution: run ReAct investigation, plan, and immediately prevent abnormal behavior."""
+        event_tuple = tuple(events)
+        react_run = self.run_react_loop(
+            "Investigate abnormal Windows event chain",
+            events=event_tuple,
+            risk_score=risk_score,
+        )
+        plan = react_run.plan
+        effective_score = (
+            react_run.detection_verdict.final_score
+            if react_run.detection_verdict is not None
+            else risk_score
+        )
+        preventions = choose_prevention_actions(
+            event_tuple,
+            risk_score=effective_score,
+            reasons=reasons,
+        )
+        self._record(
+            "agent.autonomous_plan",
+            tools=plan.tools,
+            risk_score=effective_score,
+            react_steps_count=len(react_run.react_steps),
+            prevention_count=len(preventions),
+            preventions=[
+                {
+                    "action_type": p.action_type,
+                    "target": p.target,
+                    "command": list(p.command),
+                    "reason": p.reason,
+                }
+                for p in preventions
+            ],
+        )
+        results: list[ToolResult] = list(react_run.results)
+        if enforcer is not None and hasattr(enforcer, "auto_prevent") and effective_score >= 60:
+            outcomes = enforcer.auto_prevent(
+                event_tuple,
+                risk_score=effective_score,
+                reasons=reasons,
+            )
+            for outcome in outcomes:
+                results.append(
+                    ToolResult(
+                        tool="action_enforcer",
+                        ok=outcome.status != "rejected",
+                        output=outcome.to_dict(),
+                        error=None if outcome.status != "rejected" else outcome.message,
+                    )
+                )
+                self._record(
+                    "agent.autonomous_prevention",
+                    action_type=outcome.action_type,
+                    target=outcome.target,
+                    status=outcome.status,
+                    command=list(outcome.command),
+                    message=outcome.message,
+                )
+        return AgentRun(
+            plan,
+            tuple(results),
+            preventions,
+            react_run.react_steps,
+            react_run.final_answer,
+            react_run.detection_verdict,
+        )
 
     def run_function_calls(
         self,

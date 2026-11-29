@@ -9,3 +9,6 @@ tiếp theo.
 - [Tuần 03](./tuan-03.md): đánh giá có nhãn, vận hành và định hướng AI agent.
 - [Tuần 04](./tuan-04.md): khắc phục đánh giá, audit function-calling và mở
   rộng AgentRuntime có kiểm soát.
+- [Tuần 05](./tuan-05.md): chuẩn bị môi trường Lab, thu thập EVTX thực tế, huấn luyện Baseline và mở rộng RAG.
+- [Tuần 06](./tuan-06.md): tối ưu đọc EVTX, hoàn thiện pipeline đánh giá Sigma vs UEBA, Live Monitor và Dashboard.
+- [Tuần 07](./tuan-07.md): hoàn thiện EntityProfiler, UEBAScorer, 4-Mode ReAct Agent chạy 100% AI Local và đối chứng 3 phương pháp (Sigma vs UEBA vs Kết hợp).

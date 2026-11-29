@@ -20,7 +20,7 @@ MAX_BODY_BYTES = 64 * 1024
 class ProxyConfig:
     bind_host: str = "127.0.0.1"
     port: int = 8080
-    upstream_base_url: str = "https://api.openai.com/v1"
+    upstream_base_url: str = "http://localhost:11434/v1"
 
 
 def validate_api_request(body: bytes) -> None:
@@ -127,7 +127,7 @@ def main() -> None:
         port=int(os.getenv("GLOBALBAN_PROXY_PORT", "8080")),
         upstream_base_url=os.getenv(
             "GLOBALBAN_PROXY_UPSTREAM",
-            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "http://localhost:11434/v1",
         ),
     )
     if not 1 <= config.port <= 65535:
