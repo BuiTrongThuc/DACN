@@ -88,13 +88,17 @@ class AIConfig:
 
 @dataclass(frozen=True, slots=True)
 class HardwareConfig:
-    os: str = "Windows 11 Pro 64-bit (10.0.26200)"
-    device_model: str = "Dell Inc. Latitude 5430"
-    cpu: str = "12th Gen Intel(R) Core(TM) i7-1255U (10 Cores, 12 Threads)"
+    os: str = "Windows 11 64-bit"
+    device_model: str = "Laptop Gaming / Workstation (AMD Ryzen 5 7535HS + RTX 2050)"
+    cpu: str = "AMD Ryzen 5 7535HS with Radeon Graphics (6 Cores, 12 Threads)"
     ram_gb: int = 16
-    gpu: str = "Intel(R) UHD Graphics (Shared Memory)"
-    local_ai_runtime: str = "Ollama / LM Studio (100% Local Inference)"
-    open_models: tuple[str, ...] = ("qwen2.5:7b-instruct", "llama3.1:8b-instruct")
+    gpu: str = "NVIDIA GeForce RTX 2050 Laptop GPU (4GB GDDR6 VRAM + Hybrid DDR5 RAM)"
+    local_ai_runtime: str = "Ollama / LM Studio (100% Local Hybrid GPU+RAM Inference, 15-25 tokens/s)"
+    open_models: tuple[str, ...] = (
+        "qwen2.5:7b-instruct",
+        "deepseek-r1:7b",
+        "qwen2.5-coder:3b-instruct",
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,14 +208,21 @@ def load_config(path: str | Path) -> AppConfig:
             model=str(ai.get("model", "qwen2.5:7b-instruct")),
         ),
         hardware=HardwareConfig(
-            os=str(hardware.get("os", "Windows 11 Pro 64-bit (10.0.26200)")),
-            device_model=str(hardware.get("device_model", "Dell Inc. Latitude 5430")),
-            cpu=str(hardware.get("cpu", "12th Gen Intel(R) Core(TM) i7-1255U (10 Cores, 12 Threads)")),
+            os=str(hardware.get("os", "Windows 11 64-bit")),
+            device_model=str(hardware.get("device_model", "Laptop Gaming / Workstation (AMD Ryzen 5 7535HS + RTX 2050)")),
+            cpu=str(hardware.get("cpu", "AMD Ryzen 5 7535HS with Radeon Graphics (6 Cores, 12 Threads)")),
             ram_gb=int(hardware.get("ram_gb", 16)),
-            gpu=str(hardware.get("gpu", "Intel(R) UHD Graphics (Shared Memory)")),
-            local_ai_runtime=str(hardware.get("local_ai_runtime", "Ollama / LM Studio (100% Local Inference)")),
+            gpu=str(hardware.get("gpu", "NVIDIA GeForce RTX 2050 Laptop GPU (4GB GDDR6 VRAM + Hybrid DDR5 RAM)")),
+            local_ai_runtime=str(hardware.get("local_ai_runtime", "Ollama / LM Studio (100% Local Hybrid GPU+RAM Inference, 15-25 tokens/s)")),
             open_models=_string_tuple(
-                hardware.get("open_models", ("qwen2.5:7b-instruct", "llama3.1:8b-instruct")),
+                hardware.get(
+                    "open_models",
+                    (
+                        "qwen2.5:7b-instruct",
+                        "deepseek-r1:7b",
+                        "qwen2.5-coder:3b-instruct",
+                    ),
+                ),
                 "hardware.open_models",
             ),
         ),

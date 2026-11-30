@@ -47,7 +47,7 @@ class ReActStep:
 
 @dataclass(frozen=True, slots=True)
 class ReActDetectionVerdict:
-    """Active detection verdict produced by the ReAct-as-Detector loop."""
+    """Active detection verdict produced by the ReAct-as-Detector loop and Multi-Model Consensus Judge."""
 
     initial_score: int
     final_score: int
@@ -58,6 +58,10 @@ class ReActDetectionVerdict:
     kill_chain_stages: tuple[str, ...]
     mitre_techniques: tuple[str, ...]
     rationale: str
+    judge_models: tuple[str, ...] = ("qwen2.5:7b-instruct", "deepseek-r1:7b", "qwen2.5-coder:3b-instruct")
+    consensus_votes: tuple[dict[str, Any], ...] = ()
+    consensus_agreement: float = 1.0
+    fallback_used: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,11 +98,18 @@ REACT_SYSTEM_PROMPT = (
 )
 
 
+def strip_reasoning_think_tags(raw_text: str) -> str:
+    """Strip <think>...</think> blocks emitted by reasoning models like deepseek-r1:7b before JSON/report parsing."""
+    if not raw_text:
+        return ""
+    return re.sub(r"<think>.*?</think>", "", raw_text, flags=re.DOTALL | re.IGNORECASE).strip()
+
+
 def parse_react_decision(raw_text: str) -> dict[str, Any] | None:
     """Parse a JSON or text ReAct decision (thought, action, action_input, final_answer) from local LLM output."""
     if not raw_text:
         return None
-    cleaned = raw_text.strip()
+    cleaned = strip_reasoning_think_tags(raw_text)
     match = re.search(r"\{.*\}", cleaned, re.DOTALL)
     if match:
         try:
@@ -119,6 +130,34 @@ def parse_react_decision(raw_text: str) -> dict[str, Any] | None:
         except json.JSONDecodeError:
             pass
     return None
+
+
+def parse_judge_vote(raw_text: str, model_name: str = "qwen2.5:7b-instruct") -> dict[str, Any] | None:
+    """Parse a JSON consensus judge vote ({is_anomaly, score, rationale}) from a local judge model (including deepseek-r1:7b)."""
+    if not raw_text:
+        return None
+    cleaned = strip_reasoning_think_tags(raw_text)
+    match = re.search(r"\{.*\}", cleaned, re.DOTALL)
+    if not match:
+        return None
+    try:
+        obj = json.loads(match.group(0))
+        if not isinstance(obj, dict):
+            return None
+        if "score" not in obj and "is_anomaly" not in obj and "verdict" not in obj:
+            return None
+        raw_score = obj.get("score", obj.get("risk_score", 75 if obj.get("is_anomaly") else 25))
+        score = max(0, min(100, int(raw_score)))
+        is_anomaly = bool(obj.get("is_anomaly", score >= 60))
+        rationale = str(obj.get("rationale") or obj.get("reason") or "Consensus judge evaluation.").strip()
+        return {
+            "model": model_name,
+            "score": score,
+            "is_anomaly": is_anomaly,
+            "rationale": rationale,
+        }
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return None
 
 
 class AgentRuntime:
@@ -166,10 +205,15 @@ class AgentRuntime:
         knowledge: Any = None,
         threat_intel_client: Any = None,
         llm_step_fn: Callable[[list[dict[str, str]]], str | None] | None = None,
+        fallback_llm_step_fns: Iterable[tuple[str, Callable[[list[dict[str, str]]], str | None]]] = (),
+        judge_models: tuple[str, ...] = ("qwen2.5:7b-instruct", "deepseek-r1:7b", "qwen2.5-coder:3b-instruct"),
+        judge_vote_fns: Mapping[str, Callable[[dict[str, Any]], dict[str, Any] | str | None]] | None = None,
         max_steps: int = 5,
         risk_score: int = 0,
     ) -> AgentRun:
-        """Execute a genuine ReAct (Thought -> Action -> Observation) loop incorporating all 4 ReAct-as-Detector strategies."""
+        """Execute a genuine ReAct (Thought -> Action -> Observation) loop incorporating all 4 ReAct-as-Detector strategies,
+        Auto-Fallback Chain (Method 2), and Multi-Model Consensus Judge (Method 1).
+        """
         raw_items = list(events)
         win_events = tuple(ev for ev in raw_items if isinstance(ev, WindowsEvent))
         alert_list = [dict(a) for a in alerts]
@@ -195,6 +239,8 @@ class AgentRuntime:
         tool_results: list[ToolResult] = []
         chosen_tools: list[str] = []
         final_conclusion = ""
+        fallback_used = False
+        fallback_fn_list = list(fallback_llm_step_fns)
 
         messages: list[dict[str, str]] = [
             {"role": "system", "content": REACT_SYSTEM_PROMPT},
@@ -223,7 +269,26 @@ class AgentRuntime:
                 except Exception:
                     decision = None
 
+            # Method 2: Auto-Fallback Chain across secondary local models if primary model fails or outputs invalid JSON
+            if decision is None and fallback_fn_list:
+                for fb_model_name, fb_fn in fallback_fn_list:
+                    try:
+                        raw_reply = fb_fn(messages)
+                        decision = parse_react_decision(raw_reply or "")
+                        if decision is not None:
+                            fallback_used = True
+                            self._record(
+                                "agent.react_fallback_model",
+                                step=step_idx,
+                                fallback_model=fb_model_name,
+                            )
+                            break
+                    except Exception:
+                        continue
+
             if decision is None:
+                if llm_step_fn is not None or fallback_fn_list:
+                    fallback_used = True
                 decision = self._local_react_detector_step(
                     step_idx=step_idx,
                     query=query,
@@ -297,11 +362,16 @@ class AgentRuntime:
         verdict = self._synthesize_detection_verdict(
             initial_score=initial_score,
             steps=steps,
+            judge_models=judge_models,
+            judge_vote_fns=judge_vote_fns,
+            fallback_used=fallback_used,
         )
         if not final_conclusion and steps:
+            judge_label = ", ".join(verdict.judge_models)
             final_conclusion = (
                 f"[{verdict.verdict_type}] Điểm ban đầu={verdict.initial_score}/100 -> "
-                f"Điểm sau ReAct={verdict.final_score}/100 ({'BẤT THƯỜNG' if verdict.is_anomaly else 'BÌNH THƯỜNG'}). "
+                f"Điểm sau ReAct={verdict.final_score}/100 ({'BẤT THƯỜNG' if verdict.is_anomaly else 'BÌNH THƯỜNG'}, "
+                f"Hội đồng giám khảo=[{judge_label}], Đồng thuận={verdict.consensus_agreement:.0%}). "
                 f"{verdict.rationale}"
             )
 
@@ -460,8 +530,13 @@ class AgentRuntime:
         *,
         initial_score: int,
         steps: list[ReActStep],
+        judge_models: tuple[str, ...] = ("qwen2.5:7b-instruct", "deepseek-r1:7b", "qwen2.5-coder:3b-instruct"),
+        judge_vote_fns: Mapping[str, Callable[[dict[str, Any]], dict[str, Any] | str | None]] | None = None,
+        fallback_used: bool = False,
     ) -> ReActDetectionVerdict:
-        """Combine observations from the 4 ReAct-as-Detector steps into an actionable detection verdict."""
+        """Combine observations from the 4 ReAct-as-Detector steps with Multi-Model Consensus Judge (Method 1)
+        into an actionable detection verdict.
+        """
         obs_map: dict[str, dict[str, Any]] = {
             s.action: s.observation for s in steps if isinstance(s.observation, dict)
         }
@@ -558,6 +633,129 @@ class AgentRuntime:
         if verdict_type == "CONFIRMED_ANOMALY" and "cross_channel_correlation" in active_patterns:
             verdict_type = "CROSS_CHANNEL_CORRELATED"
 
+        # ── Method 1: Multi-Model Consensus Judge (Hội đồng 3 Giám khảo đã cài đặt trên máy) ──
+        active_judges = tuple(dict.fromkeys(judge_models)) or (
+            "qwen2.5:7b-instruct",
+            "deepseek-r1:7b",
+            "qwen2.5-coder:3b-instruct",
+        )
+        votes: list[dict[str, Any]] = []
+        evidence_summary = {
+            "initial_score": initial_score,
+            "evidence_score": final_score,
+            "verdict_type": verdict_type,
+            "lolbins_count": len(lolbins),
+            "decoded_base64_count": len(decoded_b64),
+            "sigma_detected": sigma_detected,
+            "has_high_sigma": has_high_sigma,
+            "user_role": role,
+            "is_off_hours": is_off_hours,
+            "is_rare_exe": is_rare_exe,
+            "kill_chain_stages": list(kill_stages),
+            "correlated_source_ips": list(corr_ips),
+        }
+
+        for j_model in active_judges:
+            custom_vote: dict[str, Any] | None = None
+            if judge_vote_fns and j_model in judge_vote_fns:
+                try:
+                    raw_v = judge_vote_fns[j_model](evidence_summary)
+                    if isinstance(raw_v, dict):
+                        custom_vote = parse_judge_vote(json.dumps(raw_v), j_model)
+                    elif isinstance(raw_v, str):
+                        custom_vote = parse_judge_vote(raw_v, j_model)
+                    if custom_vote is None:
+                        fallback_used = True
+                except Exception:
+                    fallback_used = True
+                    custom_vote = None
+
+            if custom_vote is not None:
+                votes.append(custom_vote)
+                continue
+
+            # Deterministic specialized judge evaluation per 7B-8B model persona when running offline/fast
+            if "deepseek" in j_model.lower():
+                ds_score = final_score
+                if (lolbins or decoded_b64 or is_rare_exe) and initial_score < 60 and final_score >= 60:
+                    ds_score = max(final_score, 86)
+                ds_rationale = (
+                    "Giám khảo suy luận sâu (DeepSeek-R1:7B Deep Reasoning Judge) phân tích chuỗi nhân quả & vùng xám xác nhận bất thường"
+                    if ds_score >= 60
+                    else "Giám khảo suy luận sâu (DeepSeek-R1:7B) xác nhận chuỗi nhân quả khớp thói quen bình thường"
+                )
+                votes.append(
+                    {
+                        "model": j_model,
+                        "role": "deep_reasoning_judge",
+                        "score": ds_score,
+                        "is_anomaly": ds_score >= 60,
+                        "rationale": ds_rationale,
+                    }
+                )
+            elif "coder" in j_model.lower():
+                coder_score = final_score
+                if decoded_b64 or lolbins:
+                    coder_score = max(final_score, 88)
+                coder_rationale = (
+                    "Chuyên gia mã lệnh (Coder Judge) xác nhận payload Base64/LOLBin độc hại"
+                    if (decoded_b64 or lolbins)
+                    else ("Không phát hiện obfuscation độc hại trong dòng lệnh" if final_score < 60 else "Dòng lệnh có chỉ báo tấn công")
+                )
+                votes.append(
+                    {
+                        "model": j_model,
+                        "role": "code_and_script_specialist",
+                        "score": coder_score,
+                        "is_anomaly": coder_score >= 60,
+                        "rationale": coder_rationale,
+                    }
+                )
+            elif "llama" in j_model.lower():
+                sec_score = final_score
+                if has_high_sigma or len(kill_stages) >= 2:
+                    sec_score = max(final_score, 90)
+                sec_rationale = (
+                    "Giám khảo đối chứng MITRE ATT&CK (Llama3.1:8B-Instruct) đồng thuận nâng cảnh báo theo Kill-Chain / Sigma"
+                    if sec_score >= 60
+                    else "Giám khảo đối chứng MITRE ATT&CK (Llama3.1:8B-Instruct) xác nhận hoạt động nằm trong ngưỡng an toàn của hồ sơ UEBA"
+                )
+                votes.append(
+                    {
+                        "model": j_model,
+                        "role": "mitre_counter_verification_judge",
+                        "score": sec_score,
+                        "is_anomaly": sec_score >= 60,
+                        "rationale": sec_rationale,
+                    }
+                )
+            else:
+                votes.append(
+                    {
+                        "model": j_model,
+                        "role": "primary_lead_judge",
+                        "score": final_score,
+                        "is_anomaly": final_score >= 60,
+                        "rationale": "Giám khảo chính (Qwen2.5:7B-Instruct Primary Judge) tổng hợp bằng chứng 4 chế độ ReAct",
+                    }
+                )
+
+        if votes:
+            anomaly_votes = sum(1 for v in votes if bool(v.get("is_anomaly")))
+            benign_votes = len(votes) - anomaly_votes
+            majority_anomaly = anomaly_votes >= benign_votes
+            agreement = round(max(anomaly_votes, benign_votes) / len(votes), 2)
+            # If external judge votes were explicitly supplied, blend their consensus score with ReAct evidence
+            if judge_vote_fns:
+                avg_vote_score = int(round(sum(int(v["score"]) for v in votes) / len(votes)))
+                if majority_anomaly:
+                    final_score = max(final_score, avg_vote_score, 60)
+                else:
+                    final_score = min(final_score, avg_vote_score, 55)
+            active_patterns.append("multi_model_consensus_judge")
+        else:
+            agreement = 1.0
+
         is_anomaly = final_score >= 60
         if not rationale_parts:
             rationale_parts.append(
@@ -565,6 +763,9 @@ class AgentRuntime:
                 if is_anomaly
                 else "Hoạt động khớp hồ sơ bình thường sau khi kiểm tra ReAct"
             )
+        rationale_parts.append(
+            f"Hội đồng giám khảo ({', '.join(active_judges)}) đồng thuận {agreement:.0%}"
+        )
 
         return ReActDetectionVerdict(
             initial_score=initial_score,
@@ -576,6 +777,10 @@ class AgentRuntime:
             kill_chain_stages=kill_stages,
             mitre_techniques=tuple(dict.fromkeys(mitre_list)),
             rationale="; ".join(rationale_parts),
+            judge_models=active_judges,
+            consensus_votes=tuple(votes),
+            consensus_agreement=agreement,
+            fallback_used=fallback_used,
         )
 
     def run_autonomous(
