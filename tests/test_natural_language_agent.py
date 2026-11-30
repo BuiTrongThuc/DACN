@@ -11,6 +11,7 @@ from globalban.agent.assistant import (
     classify_intent,
     sanitize_untrusted_log_text,
     select_model_for_query,
+    select_specialized_model_route,
 )
 from globalban.ingestion.parser import parse_windows_security_event
 
@@ -101,6 +102,29 @@ def test_model_routing_small_vs_large() -> None:
     assert large_complexity == "complex"
     assert "7b" in large_model.lower() or "8b" in large_model.lower() or "qwen" in large_model.lower() or "llama" in large_model.lower()
     assert "gemini" not in large_model.lower()
+
+    # Method 3: Specialized routing for PowerShell/Base64 code vs. Grey-zone Consensus Judge
+    coder_route = select_specialized_model_route(
+        "Giải mã lệnh powershell -EncodedCommand SQBFAFgA",
+        "mitre_rag",
+        has_encoded_or_script_logs=True,
+    )
+    assert coder_route.specialization == "code_script_deobfuscation"
+    assert "coder" in coder_route.primary_model.lower()
+    assert len(coder_route.fallback_chain) >= 3
+
+    judge_route = select_specialized_model_route(
+        "Phân xử mâu thuẫn Sigma vs UEBA ở vùng xám grey-zone",
+        "explain_alert",
+        is_grey_zone_or_conflict=True,
+    )
+    assert judge_route.specialization == "consensus_judge"
+    assert judge_route.judge_models == (
+        "qwen2.5:7b-instruct",
+        "deepseek-r1:7b",
+        "qwen2.5-coder:3b-instruct",
+    )
+    assert len(judge_route.fallback_chain) >= 3
 
 
 def test_memory_history_and_summarization_compaction(tmp_path: Path) -> None:

@@ -49,13 +49,17 @@ def print_hardware_and_local_ai_specs() -> dict[str, object]:
     """In và trả về cấu hình máy chạy thực nghiệm cùng thông số Local AI (Ollama / LM Studio)."""
     cfg_path = Path("config/config.yaml")
     hw_info = {
-        "os": f"Windows 11 Pro 64-bit ({platform.platform()})",
-        "device_model": "Dell Inc. Latitude 5430",
-        "cpu": "12th Gen Intel(R) Core(TM) i7-1255U (10 Cores, 12 Logical Processors)",
-        "ram_gb": "16 GB (15.69 GB Usable)",
-        "gpu": "Intel(R) UHD Graphics (Shared Memory)",
-        "local_ai_runtime": "Ollama (http://localhost:11434/v1) / LM Studio (http://localhost:1234/v1)",
-        "open_models": ["qwen2.5:7b-instruct", "llama3.1:8b-instruct"],
+        "os": f"Windows 11 64-bit ({platform.platform()})",
+        "device_model": "Laptop Gaming / Workstation (AMD Ryzen 5 7535HS + RTX 2050)",
+        "cpu": "AMD Ryzen 5 7535HS with Radeon Graphics (6 Cores, 12 Logical Processors)",
+        "ram_gb": "16 GB DDR5 (Hybrid GPU+RAM Offload)",
+        "gpu": "NVIDIA GeForce RTX 2050 Laptop GPU (4GB GDDR6 VRAM — 75-85% Layers Offloaded)",
+        "local_ai_runtime": "Ollama (http://localhost:11434/v1) / LM Studio (15-25 tokens/s)",
+        "open_models": [
+            "qwen2.5:7b-instruct",
+            "deepseek-r1:7b",
+            "qwen2.5-coder:3b-instruct",
+        ],
     }
     if cfg_path.exists():
         try:

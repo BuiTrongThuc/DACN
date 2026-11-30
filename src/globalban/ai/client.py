@@ -32,6 +32,15 @@ from globalban.privacy.payload_builder import (
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_LMSTUDIO_BASE_URL = "http://localhost:1234/v1"
 DEFAULT_LOCAL_MODEL = "qwen2.5:7b-instruct"
+DEFAULT_SMALL_MODEL = "qwen2.5-coder:3b-instruct"
+DEFAULT_CODER_MODEL = "qwen2.5-coder:3b-instruct"
+DEFAULT_SECONDARY_JUDGE_MODEL = "deepseek-r1:7b"
+DEFAULT_REASONING_JUDGE_MODEL = "deepseek-r1:7b"
+DEFAULT_FALLBACK_MODELS: tuple[str, ...] = (
+    "qwen2.5:7b-instruct",
+    "deepseek-r1:7b",
+    "qwen2.5-coder:3b-instruct",
+)
 
 _CLOUD_DOMAINS = (
     "googleapis.com",
@@ -74,6 +83,41 @@ def resolve_local_model(model: str | None = None) -> str:
     if any(cloud_tag in lower for cloud_tag in ("gemini", "gpt-4", "gpt-3.5", "claude")):
         return DEFAULT_LOCAL_MODEL
     return candidate
+
+
+def resolve_fallback_chain(
+    primary_model: str | None = None,
+    extra_models: tuple[str, ...] | list[str] | None = None,
+) -> tuple[str, ...]:
+    """Build a deduplicated local model fallback chain starting with primary_model."""
+    chain: list[str] = []
+    if primary_model:
+        resolved_primary = resolve_local_model(primary_model)
+        if resolved_primary not in chain:
+            chain.append(resolved_primary)
+
+    env_chain_raw = os.getenv("GLOBALBAN_AI_FALLBACK_CHAIN", "").strip()
+    if env_chain_raw:
+        for item in env_chain_raw.split(","):
+            cleaned = item.strip()
+            if cleaned:
+                resolved = resolve_local_model(cleaned)
+                if resolved not in chain:
+                    chain.append(resolved)
+
+    if extra_models:
+        for item in extra_models:
+            cleaned = str(item).strip()
+            if cleaned:
+                resolved = resolve_local_model(cleaned)
+                if resolved not in chain:
+                    chain.append(resolved)
+
+    for default_m in DEFAULT_FALLBACK_MODELS:
+        if default_m not in chain:
+            chain.append(default_m)
+
+    return tuple(chain)
 
 
 class AIClient:
@@ -178,6 +222,47 @@ class AIClient:
         if not isinstance(content, str):
             raise RuntimeError("Local AI service completion content must be text")
         return content
+
+    def chat_completion_with_fallback(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        models: tuple[str, ...] | list[str] | None = None,
+        temperature: float = 0.0,
+        json_mode: bool = False,
+        validator: object | None = None,
+    ) -> tuple[str, str]:
+        """Try local models along the fallback chain until one succeeds (and passes optional validator).
+
+        Returns:
+            (response_text, active_model_used)
+        """
+        chain = resolve_fallback_chain(self._model, models)
+        last_error: Exception | None = None
+        original_model = self._model
+        try:
+            for candidate_model in chain:
+                self._model = candidate_model
+                try:
+                    content = self.chat_completion(
+                        messages,
+                        temperature=temperature,
+                        json_mode=json_mode,
+                    )
+                    if callable(validator) and not validator(content):
+                        last_error = RuntimeError(
+                            f"Model '{candidate_model}' output did not pass schema validation"
+                        )
+                        continue
+                    return content, candidate_model
+                except Exception as exc:
+                    last_error = exc
+                    continue
+        finally:
+            self._model = original_model
+        raise RuntimeError(
+            f"All local models in fallback chain {chain} failed; last error: {last_error}"
+        )
 
     def _explain_payload(self, payload: dict[str, object]) -> AIExplanation:
         prompt = Path(__file__).with_name("prompt.txt").read_text(encoding="utf-8")

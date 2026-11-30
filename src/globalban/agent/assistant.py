@@ -19,12 +19,17 @@ from urllib.request import Request, urlopen
 from globalban.actions.block_ip import IPBlocker
 from globalban.actions.enforcer import ActionEnforcer
 from globalban.agent.router import ToolPlan, choose_prevention_actions, choose_tools
-from globalban.agent.runtime import AgentRuntime, ReActStep
+from globalban.agent.runtime import AgentRuntime, ReActStep, strip_reasoning_think_tags
 from globalban.agent.tools import TOOL_SPECS, build_investigative_registry
 from globalban.ai.client import (
+    DEFAULT_CODER_MODEL,
     DEFAULT_LOCAL_MODEL,
     DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_REASONING_JUDGE_MODEL,
+    DEFAULT_SECONDARY_JUDGE_MODEL,
+    DEFAULT_SMALL_MODEL,
     is_local_ai_endpoint,
+    resolve_fallback_chain,
     resolve_local_base_url,
     resolve_local_model,
 )
@@ -102,7 +107,7 @@ def sanitize_untrusted_log_text(text: str) -> tuple[str, bool]:
 
 @dataclass(frozen=True, slots=True)
 class NLQueryResponse:
-    """Structured response from the Natural Language AI SOC Agent (100% Local AI + ReAct Loop)."""
+    """Structured response from the Natural Language AI SOC Agent (100% Local AI + Multi-Model ReAct Loop)."""
 
     query: str
     intent: str
@@ -115,6 +120,10 @@ class NLQueryResponse:
     complexity: str = "simple"  # "simple" or "complex"
     follow_up_suggestions: tuple[str, ...] = ()
     react_trace: tuple[dict[str, Any], ...] = ()
+    specialization: str = "general_fast"  # "general_fast", "code_script_deobfuscation", "deep_soc_reasoning", "consensus_judge"
+    fallback_chain: tuple[str, ...] = ()
+    judge_models: tuple[str, ...] = ()
+    consensus_agreement: float = 1.0
 
 
 _INTENT_PATTERNS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -343,35 +352,151 @@ def classify_intent(query: str) -> str:
     return best_intent
 
 
-def select_model_for_query(query: str, intent: str) -> tuple[str, str]:
-    """Route between a fast/small open local model (Qwen/Llama 3B) and a larger reasoning local model (Qwen/Llama 7B-8B) via Ollama or LM Studio."""
+@dataclass(frozen=True, slots=True)
+class ModelRoutePlan:
+    """Specialized model routing decision combining Method 1 (Consensus Judge), Method 2 (Fallback Chain), and Method 3 (Specialization)."""
+
+    primary_model: str
+    complexity: str  # "simple" or "complex"
+    specialization: str  # "general_fast", "code_script_deobfuscation", "deep_soc_reasoning", "consensus_judge"
+    fallback_chain: tuple[str, ...]
+    judge_models: tuple[str, ...]
+
+
+_CODE_SCRIPT_KEYWORDS = (
+    "powershell",
+    "encodedcommand",
+    "-enc ",
+    "base64",
+    "frombase64string",
+    "downloadstring",
+    "invoke-expression",
+    "iex ",
+    "certutil",
+    "rundll32",
+    "reg.exe",
+    "schtasks",
+    "cmd.exe",
+    "wmic",
+    "mshta",
+    "scriptblock",
+)
+
+_CONSENSUS_JUDGE_KEYWORDS = (
+    "sigma",
+    "ueba",
+    "mâu thuẫn",
+    "vùng xám",
+    "grey-zone",
+    "grey zone",
+    "giám khảo",
+    "phân xử",
+    "báo nhầm",
+    "false positive",
+    "đối chứng",
+)
+
+
+def select_specialized_model_route(
+    query: str,
+    intent: str,
+    *,
+    has_encoded_or_script_logs: bool = False,
+    is_grey_zone_or_conflict: bool = False,
+) -> ModelRoutePlan:
+    """Method 3 (Specialized Routing) + Method 2 (Auto-Fallback Chain) + Method 1 (Multi-Model 7B-8B Judge Trio).
+
+    Optimized for AMD Ryzen 5 7535HS (6C/12T) + 16GB RAM + NVIDIA RTX 2050 (4GB VRAM) running Hybrid GPU+RAM inference (15-25 tokens/s):
+    - Primary Lead Judge: qwen2.5:7b-instruct (~4.7 GB) — Best Vietnamese 5-part report & JSON ReAct compliance.
+    - MITRE Counter-Verification Judge: llama3.1:8b-instruct (~4.9 GB) — Cross-checks MITRE ATT&CK & Windows Internals.
+    - Deep Reasoning Judge: deepseek-r1:7b (~4.7 GB) — Chain-of-thought reasoning for grey-zone & Sigma vs. UEBA conflicts.
+    - Code / Script Specialist: qwen2.5-coder:3b-instruct (~1.9 GB, 100% VRAM) — Fast PowerShell/Base64/LOLBin analysis.
+    """
+    q_lower = query.lower()
     complex_intents = {"explain_alert", "critical_alerts", "mitre_rag"}
     is_long_or_analytical = len(query.split()) >= 14 or any(
-        kw in query.lower()
+        kw in q_lower
         for kw in (
             "phân tích sâu", "tại sao", "vì sao", "nguyên nhân", "so sánh",
             "kết hợp", "chuỗi tấn công", "mitre", "explain", "analyze",
         )
     )
+    has_code_signal = has_encoded_or_script_logs or any(kw in q_lower for kw in _CODE_SCRIPT_KEYWORDS)
+    has_judge_signal = is_grey_zone_or_conflict or any(kw in q_lower for kw in _CONSENSUS_JUDGE_KEYWORDS)
+
     provider = (os.getenv("GLOBALBAN_AI_PROVIDER") or "ollama").strip().lower()
     is_llama = "llama" in (os.getenv("GLOBALBAN_AI_MODEL") or "").lower() or provider == "lmstudio"
 
-    if intent in complex_intents or is_long_or_analytical:
+    default_large = "llama3.1:8b" if is_llama else DEFAULT_LOCAL_MODEL
+    default_small = "llama3.2:3b" if is_llama else DEFAULT_SMALL_MODEL
+    default_coder = os.getenv("GLOBALBAN_AI_MODEL_CODER") or DEFAULT_CODER_MODEL
+    secondary_judge = os.getenv("GLOBALBAN_AI_MODEL_JUDGE_SECONDARY") or DEFAULT_SECONDARY_JUDGE_MODEL
+    reasoning_judge = os.getenv("GLOBALBAN_AI_MODEL_JUDGE_REASONING") or DEFAULT_REASONING_JUDGE_MODEL
+
+    raw_large = os.getenv("GLOBALBAN_AI_MODEL_LARGE") or os.getenv("GLOBALBAN_AI_MODEL") or default_large
+    large_model = resolve_local_model(raw_large)
+    if large_model == DEFAULT_LOCAL_MODEL and raw_large != DEFAULT_LOCAL_MODEL:
+        large_model = default_large
+
+    raw_small = os.getenv("GLOBALBAN_AI_MODEL_SMALL") or default_small
+    small_model = default_small if any(c in raw_small.lower() for c in ("gemini", "gpt-", "claude")) else raw_small
+    coder_model = resolve_local_model(default_coder)
+    mitre_judge_model = resolve_local_model(secondary_judge)
+    deep_reasoning_model = resolve_local_model(reasoning_judge)
+
+    # Full Installed 3-Model Judge Council: qwen2.5:7b-instruct + deepseek-r1:7b + qwen2.5-coder:3b-instruct
+    core_installed_judges = tuple(dict.fromkeys((large_model, deep_reasoning_model, coder_model, mitre_judge_model)))
+
+    if has_judge_signal:
+        specialization = "consensus_judge"
         complexity = "complex"
-        default_large = "llama3.1:8b-instruct" if is_llama else "qwen2.5:7b-instruct"
-        raw_model = os.getenv("GLOBALBAN_AI_MODEL_LARGE") or os.getenv("GLOBALBAN_AI_MODEL") or default_large
-        model = resolve_local_model(raw_model)
-        if model == DEFAULT_LOCAL_MODEL and raw_model != DEFAULT_LOCAL_MODEL:
-            model = default_large
+        primary_model = large_model
+        judge_models = core_installed_judges
+        fallback_chain = resolve_fallback_chain(
+            primary_model,
+            (deep_reasoning_model, coder_model, mitre_judge_model, small_model),
+        )
+    elif has_code_signal and intent not in {"greeting", "baseline_status", "tools_capabilities"}:
+        specialization = "code_script_deobfuscation"
+        complexity = "complex" if (intent in complex_intents or is_long_or_analytical) else "simple"
+        primary_model = large_model if intent in {"explain_alert", "critical_alerts"} else coder_model
+        judge_models = core_installed_judges
+        fallback_chain = resolve_fallback_chain(
+            primary_model,
+            (large_model, deep_reasoning_model, coder_model, small_model),
+        )
+    elif intent in complex_intents or is_long_or_analytical:
+        specialization = "deep_soc_reasoning"
+        complexity = "complex"
+        primary_model = large_model
+        judge_models = core_installed_judges
+        fallback_chain = resolve_fallback_chain(
+            primary_model,
+            (deep_reasoning_model, coder_model, small_model),
+        )
     else:
+        specialization = "general_fast"
         complexity = "simple"
-        default_small = "llama3.2:3b-instruct" if is_llama else "qwen2.5:3b-instruct"
-        raw_model = os.getenv("GLOBALBAN_AI_MODEL_SMALL") or default_small
-        if any(cloud in raw_model.lower() for cloud in ("gemini", "gpt-", "claude")):
-            model = default_small
-        else:
-            model = raw_model
-    return model, complexity
+        primary_model = small_model
+        judge_models = tuple(dict.fromkeys((large_model, deep_reasoning_model, coder_model)))
+        fallback_chain = resolve_fallback_chain(
+            primary_model,
+            (large_model, deep_reasoning_model, coder_model),
+        )
+
+    return ModelRoutePlan(
+        primary_model=primary_model,
+        complexity=complexity,
+        specialization=specialization,
+        fallback_chain=fallback_chain,
+        judge_models=judge_models,
+    )
+
+
+def select_model_for_query(query: str, intent: str) -> tuple[str, str]:
+    """Route between a fast/small open local model (Qwen/Llama 3B), a specialized coder model, and a larger reasoning local model (Qwen/Llama 7B-8B) via Ollama or LM Studio."""
+    route = select_specialized_model_route(query, intent)
+    return route.primary_model, route.complexity
 
 
 def format_five_section_report(
@@ -775,11 +900,13 @@ class NaturalLanguageAgent:
         query: str,
         *,
         model: str,
+        fallback_models: tuple[str, ...] = (),
+        judge_models: tuple[str, ...] = ("qwen2.5:7b-instruct", "deepseek-r1:7b", "qwen2.5-coder:3b-instruct"),
         alerts: list[dict[str, Any]],
         events: list[dict[str, Any]],
         baseline_info: dict[str, Any],
-    ) -> tuple[ToolPlan, tuple[ReActStep, ...], list[dict[str, Any]]]:
-        """Run a multi-step ReAct loop (Thought -> Action -> Observation) where the model selects tools iteratively."""
+    ) -> tuple[ToolPlan, tuple[ReActStep, ...], list[dict[str, Any]], float]:
+        """Run a multi-step ReAct loop (Thought -> Action -> Observation) with Auto-Fallback and Multi-Model Consensus Judge."""
         synthetic_events = self._build_synthetic_windows_events(query, alerts, events)
         max_score = max((int(a.get("score", 0)) for a in alerts), default=0)
         knowledge = self._get_knowledge()
@@ -796,31 +923,39 @@ class NaturalLanguageAgent:
         base_url = resolve_local_base_url(os.getenv("GLOBALBAN_AI_BASE_URL"))
         api_key = os.getenv("GLOBALBAN_AI_API_KEY") or "ollama-local"
 
-        def _local_llm_step(messages: list[dict[str, str]]) -> str | None:
-            # Fast check if local Ollama/LM Studio is reachable; avoid hanging if not running
-            if os.getenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK") == "1":
-                return None
-            body = json.dumps(
-                {
-                    "model": model,
-                    "temperature": 0.0,
-                    "messages": messages,
-                    "response_format": {"type": "json_object"},
-                },
-                ensure_ascii=False,
-            ).encode("utf-8")
-            req = Request(
-                f"{base_url}/chat/completions",
-                data=body,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                method="POST",
-            )
-            with urlopen(req, timeout=2.5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                return str(data["choices"][0]["message"]["content"])
+        def _make_llm_step_for_model(target_model: str) -> Callable[[list[dict[str, str]]], str | None]:
+            def _step(messages: list[dict[str, str]]) -> str | None:
+                if os.getenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK") == "1":
+                    return None
+                body = json.dumps(
+                    {
+                        "model": target_model,
+                        "temperature": 0.0,
+                        "messages": messages,
+                        "response_format": {"type": "json_object"},
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                req = Request(
+                    f"{base_url}/chat/completions",
+                    data=body,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    method="POST",
+                )
+                with urlopen(req, timeout=2.5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    return str(data["choices"][0]["message"]["content"])
+
+            return _step
+
+        secondary_fallbacks = [
+            (fb_m, _make_llm_step_for_model(fb_m))
+            for fb_m in fallback_models
+            if fb_m != model
+        ]
 
         agent_run = runtime.run_react_loop(
             query,
@@ -829,7 +964,9 @@ class NaturalLanguageAgent:
             raw_events=events,
             baseline_summary=baseline_info,
             knowledge=knowledge,
-            llm_step_fn=_local_llm_step,
+            llm_step_fn=_make_llm_step_for_model(model),
+            fallback_llm_step_fns=secondary_fallbacks,
+            judge_models=judge_models,
             max_steps=5,
             risk_score=max_score,
         )
@@ -843,7 +980,12 @@ class NaturalLanguageAgent:
             }
             for s in agent_run.react_steps
         ]
-        return agent_run.plan, agent_run.react_steps, trace_dicts
+        agreement = (
+            agent_run.detection_verdict.consensus_agreement
+            if agent_run.detection_verdict is not None
+            else 1.0
+        )
+        return agent_run.plan, agent_run.react_steps, trace_dicts, agreement
 
     def ask(
         self,
@@ -851,7 +993,7 @@ class NaturalLanguageAgent:
         *,
         on_token: Callable[[str], None] | None = None,
     ) -> NLQueryResponse:
-        """Process a natural language question with conversation memory, model routing, and optional streaming."""
+        """Process a natural language question with conversation memory, specialized model routing, fallback chain, and consensus judge."""
         clean_query = query.strip()
         if not clean_query:
             empty_answer = format_five_section_report(
@@ -876,15 +1018,34 @@ class NaturalLanguageAgent:
 
         load_dotenv()
         intent = classify_intent(clean_query)
-        chosen_model, complexity = select_model_for_query(clean_query, intent)
         alerts, events, _audit = self._load_live_records()
         # AI Agent hoạt động hoàn toàn tự động: ngay khi thấy cảnh báo bất thường thì tự động kích hoạt ngăn chặn luôn
         if alerts:
             self.auto_prevent_detected_alerts(alerts, events)
         baseline_info = self._load_baseline_summary()
-        plan, react_steps, react_trace = self._run_react_investigation(
+
+        has_encoded_logs = any(
+            any(tok in str(e.get("detail") or "").lower() for tok in ("-encodedcommand", "-enc ", "powershell", "certutil", "rundll32"))
+            for e in events[-10:]
+        ) or any(
+            any(tok in " ".join(str(r) for r in (a.get("reasons") or [])).lower() for tok in ("encoded", "powershell", "lolbin", "certutil"))
+            for a in alerts[-5:]
+        )
+        is_grey_or_conflict = any(25 <= int(a.get("score", 0)) < 60 for a in alerts[-5:])
+        route = select_specialized_model_route(
+            clean_query,
+            intent,
+            has_encoded_or_script_logs=has_encoded_logs,
+            is_grey_zone_or_conflict=is_grey_or_conflict,
+        )
+        chosen_model = route.primary_model
+        complexity = route.complexity
+
+        plan, react_steps, react_trace, consensus_agreement = self._run_react_investigation(
             clean_query,
             model=chosen_model,
+            fallback_models=route.fallback_chain,
+            judge_models=route.judge_models,
             alerts=alerts,
             events=events,
             baseline_info=baseline_info,
@@ -908,36 +1069,46 @@ class NaturalLanguageAgent:
 
         local_api_key = os.getenv("GLOBALBAN_AI_API_KEY") or "ollama-local"
         if intent != "unknown_out_of_scope" and os.getenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK") != "1":
-            llm_answer = self._try_local_llm(
-                clean_query,
-                intent=intent,
-                model=chosen_model,
-                alerts=alerts,
-                events=events,
-                baseline_info=baseline_info,
-                plan=plan,
-                react_trace=react_trace,
-                rag_context=rag_context,
-                api_key=local_api_key,
-                on_token=on_token,
-            )
-            if llm_answer:
-                self._record_turn_and_compact(clean_query, llm_answer)
-                return NLQueryResponse(
-                    query=clean_query,
+            for candidate_model in route.fallback_chain:
+                llm_answer = self._try_local_llm(
+                    clean_query,
                     intent=intent,
-                    answer=llm_answer,
-                    selected_tools=plan.tools,
-                    mitre_techniques=plan.mitre_attack,
-                    evidence_count=evidence_count,
-                    mode="local_llm_react",
-                    model_used=f"{chosen_model} (Local ReAct)",
-                    complexity=complexity,
-                    follow_up_suggestions=suggestions,
-                    react_trace=tuple(react_trace),
+                    model=candidate_model,
+                    alerts=alerts,
+                    events=events,
+                    baseline_info=baseline_info,
+                    plan=plan,
+                    react_trace=react_trace,
+                    rag_context=rag_context,
+                    api_key=local_api_key,
+                    on_token=on_token,
                 )
+                if llm_answer:
+                    self._record_turn_and_compact(clean_query, llm_answer)
+                    used_label = (
+                        f"{candidate_model} (Local ReAct | Judge: {', '.join(route.judge_models)})"
+                        if candidate_model == chosen_model
+                        else f"{candidate_model} (Auto-Fallback from {chosen_model})"
+                    )
+                    return NLQueryResponse(
+                        query=clean_query,
+                        intent=intent,
+                        answer=llm_answer,
+                        selected_tools=plan.tools,
+                        mitre_techniques=plan.mitre_attack,
+                        evidence_count=evidence_count,
+                        mode="local_llm_react",
+                        model_used=used_label,
+                        complexity=complexity,
+                        follow_up_suggestions=suggestions,
+                        react_trace=tuple(react_trace),
+                        specialization=route.specialization,
+                        fallback_chain=route.fallback_chain,
+                        judge_models=route.judge_models,
+                        consensus_agreement=consensus_agreement,
+                    )
 
-        offline_model_label = f"{chosen_model} (Local ReAct Engine)"
+        offline_model_label = f"{chosen_model} (Local ReAct Engine | Judge: {', '.join(route.judge_models)})"
         offline_answer = self._synthesize_direct_answer(
             clean_query,
             intent=intent,
@@ -964,6 +1135,10 @@ class NaturalLanguageAgent:
             complexity=complexity,
             follow_up_suggestions=suggestions,
             react_trace=tuple(react_trace),
+            specialization=route.specialization,
+            fallback_chain=route.fallback_chain,
+            judge_models=route.judge_models,
+            consensus_agreement=consensus_agreement,
         )
 
     @staticmethod
@@ -1182,7 +1357,8 @@ class NaturalLanguageAgent:
                 if not use_stream:
                     result = json.loads(response.read().decode("utf-8"))
                     content = result["choices"][0]["message"]["content"]
-                    return str(content).strip() if isinstance(content, str) and content.strip() else None
+                    cleaned_content = strip_reasoning_think_tags(str(content)) if isinstance(content, str) else ""
+                    return cleaned_content if cleaned_content else None
 
                 collected: list[str] = []
                 for raw_line in response:
@@ -1201,7 +1377,7 @@ class NaturalLanguageAgent:
                                 on_token(delta)
                     except (KeyError, IndexError, TypeError, json.JSONDecodeError):
                         continue
-                full_text = "".join(collected).strip()
+                full_text = strip_reasoning_think_tags("".join(collected))
                 return full_text if full_text else None
         except (HTTPError, URLError, KeyError, IndexError, TypeError, ValueError, OSError):
             return None
