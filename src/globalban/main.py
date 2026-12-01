@@ -160,21 +160,34 @@ def _handle_windows_event(
     except OSError:
         pass
     if candidate.source_ip is not None:
-        enforcement = action_enforcer.block_ip(
-            candidate.source_ip,
-            risk_score=candidate.score,
-            approved=True,
-        )
-        result = enforcement.result
-        audit.record(
-            "windows_behavior_action",
-            source_network=mask_ip(candidate.source_ip),
-            score=candidate.score,
-            status=enforcement.decision.status,
-            reasons=list(enforcement.decision.reasons),
-            command=result.command if result else (),
-            result=result.message if result else "action executed by autonomous agent",
-        )
+        ip_outcomes = [o for o in outcomes if o.action_type == "block_ip"]
+        if ip_outcomes:
+            ip_out = ip_outcomes[0]
+            audit.record(
+                "windows_behavior_action",
+                source_network=mask_ip(candidate.source_ip),
+                score=candidate.score,
+                status="allow" if ip_out.status != "rejected" else "deny",
+                reasons=[ip_out.reason],
+                command=list(ip_out.command),
+                result=ip_out.message,
+            )
+        else:
+            enforcement = action_enforcer.block_ip(
+                candidate.source_ip,
+                risk_score=candidate.score,
+                approved=True,
+            )
+            result = enforcement.result
+            audit.record(
+                "windows_behavior_action",
+                source_network=mask_ip(candidate.source_ip),
+                score=candidate.score,
+                status=enforcement.decision.status,
+                reasons=list(enforcement.decision.reasons),
+                command=result.command if result else (),
+                result=result.message if result else "action executed by autonomous agent",
+            )
 
 
 def _handle_candidate(

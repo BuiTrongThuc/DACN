@@ -39,7 +39,13 @@ class RollbackManager:
             raise KeyError(f"no action record for {address}")
         if record.expires_at <= datetime.now(timezone.utc):
             raise PermissionError(f"rollback TTL expired for {address}")
-        return self._blocker.rollback(address)
+        result = self._blocker.rollback(address)
+        del self._records[str(address)]
+        return result
+
+    def active_records(self, *, now: datetime | None = None) -> tuple[ActionRecord, ...]:
+        current = now or datetime.now(timezone.utc)
+        return tuple(record for record in self._records.values() if record.expires_at > current)
 
     def expired(self, *, now: datetime | None = None) -> tuple[ActionRecord, ...]:
         current = now or datetime.now(timezone.utc)

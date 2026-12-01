@@ -876,6 +876,39 @@ class GlobalBanApp:
         header.pack(fill="x")
         tk.Label(header, text="Nhật ký kiểm tra", fg=palette["text"], bg=palette["bg"], font=("Bahnschrift", 22, "bold")).pack(side="left")
         tk.Button(header, text="Làm mới", command=self._refresh_audit_view, bg=palette["cyan"], fg="#071417", relief="flat", padx=14, pady=6).pack(side="right")
+        tk.Button(
+            header,
+            text="🔒  Kiểm tra Chuỗi Hash (SHA-256)",
+            command=self._verify_audit_hash_chain_dialog,
+            bg=palette["green"],
+            fg="#071417",
+            relief="flat",
+            padx=14,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="right", padx=(0, 8))
+        tk.Button(
+            header,
+            text="↩  Phê duyệt Hoàn tác (Rollback)",
+            command=self._approve_rollback_selected,
+            bg=palette["amber"],
+            fg="#071417",
+            relief="flat",
+            padx=14,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="right", padx=(0, 8))
+        tk.Button(
+            header,
+            text="🛡️  Phê duyệt Chặn IP (Dry-Run=False / Test E2E)",
+            command=self._approve_block_ip_dialog,
+            bg=palette["red"],
+            fg="white",
+            relief="flat",
+            padx=14,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="right", padx=(0, 8))
 
         body = tk.Frame(window, bg=palette["panel"], padx=16, pady=14, highlightthickness=1, highlightbackground=palette["line"])
         body.pack(fill="both", expand=True, padx=24, pady=(0, 24))
@@ -945,8 +978,10 @@ class GlobalBanApp:
                 details = {
                     key: value
                     for key, value in record.items()
-                    if key not in {"timestamp", "event", "location"}
+                    if key not in {"timestamp", "event", "location", "prev_hash", "record_hash"}
                 }
+                if "record_hash" in record:
+                    details["sha256"] = f"{str(record['record_hash'])[:12]}..."
                 tags = ("prevented",) if ("prevention" in evt_name or "block" in evt_name) else ()
                 self._audit_tree.insert(
                     "",
@@ -968,6 +1003,191 @@ class GlobalBanApp:
             self._audit_window.destroy()
         self._audit_window = None
         self._audit_tree = None
+
+    def _verify_audit_hash_chain_dialog(self) -> None:
+        from globalban.audit.logger import AuditLogger
+
+        path = self._audit_path()
+        logger = AuditLogger(path)
+        ok, count, msg = logger.verify_chain()
+        if ok:
+            messagebox.showinfo(
+                "Xác minh Toàn vẹn Nhật ký Kiểm toán (SHA-256 Hash Chain)",
+                f"✓ TOÀN VẸN 100% (TAMPER-EVIDENT VERIFIED)\n\n"
+                f"• Tệp nhật ký: {path.resolve()}\n"
+                f"• Số bản ghi chuỗi băm SHA-256 hợp lệ: {count}\n"
+                f"• Kết luận: {msg}",
+                parent=self._root,
+            )
+        else:
+            messagebox.showerror(
+                "CẢNH BÁO: Phát hiện Chỉnh sửa Trái phép Nhật ký!",
+                f"✗ CHUỖI BĂM SHA-256 BỊ PHÁ VỠ!\n\n"
+                f"• Tệp nhật ký: {path.resolve()}\n"
+                f"• Chi tiết lỗi: {msg}",
+                parent=self._root,
+            )
+
+    def _build_ui_enforcer(self, *, dry_run: bool) -> tuple[object, object]:
+        from globalban.actions.block_ip import IPBlocker
+        from globalban.actions.enforcer import ActionEnforcer
+        from globalban.audit.logger import AuditLogger
+        from globalban.audit.rollback import RollbackManager
+        from globalban.policy.gate import PolicyGate
+        from globalban.policy.guard import PolicyGuard
+
+        cfg = load_config(self._resolve_config_path())
+        blocker = IPBlocker(
+            command_template=cfg.actions.firewall_command,
+            rollback_command_template=cfg.actions.rollback_command,
+            dry_run=dry_run,
+        )
+        guard = PolicyGuard(
+            allowlist=cfg.policy.allowlist,
+            block_private_addresses=cfg.policy.block_private_addresses,
+        )
+        gate = PolicyGate(policy=guard, minimum_risk_score=80)
+        if not hasattr(self, "_ui_rollback_manager") or self._ui_rollback_manager is None:
+            self._ui_rollback_manager = RollbackManager(blocker=blocker, ttl_seconds=3600)
+        else:
+            self._ui_rollback_manager._blocker = blocker
+        enforcer = ActionEnforcer(
+            blocker=blocker,
+            gate=gate,
+            rollback_manager=self._ui_rollback_manager,
+        )
+        audit = AuditLogger(cfg.audit.path)
+        return enforcer, audit
+
+    def _approve_block_ip_dialog(self) -> None:
+        from ipaddress import ip_address
+        from tkinter import simpledialog
+
+        ip_str = simpledialog.askstring(
+            "Phê duyệt Chặn IP trên Windows Firewall",
+            "Nhập địa chỉ IP công cộng cần chặn (ví dụ: 198.41.0.4):",
+            initialvalue="198.41.0.4",
+            parent=self._root,
+        )
+        if not ip_str:
+            return
+        try:
+            ip_obj = ip_address(ip_str.strip())
+        except ValueError as exc:
+            messagebox.showerror("IP không hợp lệ", str(exc), parent=self._root)
+            return
+
+        live_active = bool(self._live_mode.get())
+        mode_label = "LIVE (dry_run: false — tạo rule thật trên Windows Defender Firewall)" if live_active else "SAFE (dry_run: true — mô phỏng lệnh netsh)"
+        if not messagebox.askyesno(
+            "Xác nhận Phê duyệt của Vận hành viên (Human-in-the-Loop)",
+            f"Bạn có xác nhận PHÊ DUYỆT chặn IP {ip_obj}?\n\nChế độ hiện tại: {mode_label}\nRule sẽ tạo: GlobalBan-AutoBlock-{ip_obj}",
+            icon="warning",
+            parent=self._root,
+        ):
+            return
+
+        enforcer, audit = self._build_ui_enforcer(dry_run=not live_active)
+        try:
+            enf = enforcer.block_ip(ip_obj, risk_score=95, approved=True)  # type: ignore[attr-defined]
+            if not enf.decision.allowed:
+                messagebox.showwarning(
+                    "Từ chối bởi PolicyGate",
+                    "; ".join(enf.decision.reasons),
+                    parent=self._root,
+                )
+                return
+            res = enf.result
+            audit.record(  # type: ignore[attr-defined]
+                "ip_blocked" if (res and res.blocked) else "block_dry_run",
+                action_type="block_ip",
+                target=str(ip_obj),
+                host="WINDOWS-LAB-VM",
+                username="Operator-Approved",
+                location=f"Windows Defender Firewall | Rule: GlobalBan-AutoBlock-{ip_obj}",
+                score=95,
+                approved=True,
+                dry_run=not live_active,
+                command=list(res.command) if res else [],
+                message=res.message if res else "",
+            )
+            self._refresh_audit_view()
+            messagebox.showinfo(
+                "Đã thực thi Phê duyệt Chặn IP",
+                f"Trạng thái: {'ĐÃ CHẶN THẬT (LIVE)' if (res and res.blocked) else 'ĐÃ GHI NHẬN (DRY-RUN)'}\n"
+                f"Lệnh: {' '.join(res.command) if res else '-'}\n"
+                f"Kết quả: {res.message if res else '-'}",
+                parent=self._root,
+            )
+        except Exception as exc:
+            messagebox.showerror("Lỗi thực thi Firewall", str(exc), parent=self._root)
+
+    def _approve_rollback_selected(self) -> None:
+        from ipaddress import ip_address
+        from tkinter import simpledialog
+
+        default_ip = "198.41.0.4"
+        if self._audit_tree is not None:
+            selected = self._audit_tree.selection()
+            if selected:
+                vals = self._audit_tree.item(selected[0], "values")
+                if len(vals) >= 4:
+                    m = re.search(r"([0-9]{1,3}(?:\.[0-9]{1,3}){3})", str(vals[3]) + " " + str(vals[4]))
+                    if m:
+                        default_ip = m.group(1)
+
+        ip_str = simpledialog.askstring(
+            "Phê duyệt Hoàn tác (Rollback Firewall Rule)",
+            "Nhập địa chỉ IP cần hoàn tác (xóa rule chặn khỏi Windows Defender Firewall):",
+            initialvalue=default_ip,
+            parent=self._root,
+        )
+        if not ip_str:
+            return
+        try:
+            ip_obj = ip_address(ip_str.strip())
+        except ValueError as exc:
+            messagebox.showerror("IP không hợp lệ", str(exc), parent=self._root)
+            return
+
+        live_active = bool(self._live_mode.get())
+        if not messagebox.askyesno(
+            "Xác nhận Phê duyệt Hoàn tác (Rollback)",
+            f"Bạn có xác nhận PHÊ DUYỆT hoàn tác (rollback) rule GlobalBan-AutoBlock-{ip_obj}?",
+            icon="question",
+            parent=self._root,
+        ):
+            return
+
+        enforcer, audit = self._build_ui_enforcer(dry_run=not live_active)
+        try:
+            # Ensure a record exists in TTL store if rolling back from historical audit log
+            if str(ip_obj) not in enforcer.rollback_manager._records:  # type: ignore[attr-defined]
+                from globalban.actions.block_ip import BlockResult
+                enforcer.rollback_manager.record(ip_obj, BlockResult(live_active, (), "restored_from_audit"))  # type: ignore[attr-defined]
+            res = enforcer.rollback_ip(ip_obj, approved=True)  # type: ignore[attr-defined]
+            audit.record(  # type: ignore[attr-defined]
+                "ip_rollback_executed",
+                action_type="rollback_ip",
+                target=str(ip_obj),
+                host="WINDOWS-LAB-VM",
+                username="Operator-Approved",
+                location=f"Windows Defender Firewall | Deleted: GlobalBan-AutoBlock-{ip_obj}",
+                approved=True,
+                dry_run=not live_active,
+                command=list(res.command),
+                message=res.message,
+            )
+            self._refresh_audit_view()
+            messagebox.showinfo(
+                "Đã Hoàn tác (Rollback) Thành công",
+                f"Đã khôi phục trạng thái ban đầu cho IP {ip_obj}.\n"
+                f"Lệnh: {' '.join(res.command)}\n"
+                f"Kết quả: {res.message}",
+                parent=self._root,
+            )
+        except Exception as exc:
+            messagebox.showerror("Lỗi thực thi Rollback", str(exc), parent=self._root)
 
     def _open_proxy_panel(self) -> None:
         if self._proxy_window is not None and self._proxy_window.winfo_exists():
@@ -1181,7 +1401,7 @@ class GlobalBanApp:
         )
         try:
             self._proxy_process = subprocess.Popen(
-                [sys.executable, "-m", "globalban.proxy"],
+                [sys.executable, "-u", "-m", "globalban.proxy"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -1399,7 +1619,7 @@ class GlobalBanApp:
             self._live_pulse_dot.configure(fg=next_color)
         except Exception:
             pass
-        self._root.after(3000, self._schedule_live_refresh)
+        self._live_refresh_job = self._root.after(3000, self._schedule_live_refresh)
 
     def _refresh_live_view(self) -> None:
         import json as _json
@@ -1599,9 +1819,13 @@ class GlobalBanApp:
         scrollbar.pack(side="right", fill="y")
         self._chat_log.pack(fill="both", expand=True)
 
-        self._chat_log.tag_configure("user", foreground=palette["amber"], font=("Segoe UI", 10, "bold"))
-        self._chat_log.tag_configure("agent_header", foreground=palette["cyan"], font=("Consolas", 9, "bold"))
-        self._chat_log.tag_configure("agent_body", foreground="#dbe7f0", font=("Segoe UI", 10))
+        self._chat_log.tag_configure("user", foreground=palette["amber"], font=("Segoe UI", 10, "bold"), spacing1=6, spacing3=2)
+        self._chat_log.tag_configure("agent_header", foreground=palette["cyan"], font=("Consolas", 9, "bold"), spacing1=8, spacing3=4)
+        self._chat_log.tag_configure("agent_body", foreground="#dbe7f0", font=("Segoe UI", 10), spacing1=2, spacing2=3, spacing3=2)
+        self._chat_log.tag_configure("section_label", foreground=palette["cyan"], font=("Segoe UI", 10, "bold"), spacing1=6, spacing3=2)
+        self._chat_log.tag_configure("severity_critical", foreground=palette["red"], font=("Segoe UI", 10, "bold"))
+        self._chat_log.tag_configure("severity_warn", foreground=palette["amber"], font=("Segoe UI", 10, "bold"))
+        self._chat_log.tag_configure("sub_bullet", foreground="#9ecbff", font=("Consolas", 9), spacing1=2, spacing2=2)
         self._chat_log.tag_configure("meta", foreground=palette["green"], font=("Consolas", 8))
 
         # Thanh công cụ thông minh: Nút gợi ý câu hỏi tiếp theo + Phản hồi 👍/👎
@@ -1800,6 +2024,38 @@ class GlobalBanApp:
         self._chat_log.see("end")
         self._chat_log.configure(state="disabled")
 
+    def _highlight_agent_report(self) -> None:
+        """Tô màu nổi bật cho 5 tiêu đề mục (• Mức độ, • Giải thích...) và các dòng bằng chứng (▸, 🛡️, 🔓) để dễ đọc."""
+        if self._chat_log is None or not self._chat_log.winfo_exists():
+            return
+        for label in ("• Mức độ:", "• Giải thích:", "• Bằng chứng:", "• Kỹ thuật MITRE:", "• Bước tiếp theo:"):
+            pos = "1.0"
+            while True:
+                idx = self._chat_log.search(label, pos, stopindex="end")
+                if not idx:
+                    break
+                end_idx = f"{idx}+{len(label)}c"
+                self._chat_log.tag_add("section_label", idx, end_idx)
+                pos = end_idx
+        for crit_kw in ("CRITICAL", "ĐÃ TỰ ĐỘNG NGĂN CHẶN"):
+            pos = "1.0"
+            while True:
+                idx = self._chat_log.search(crit_kw, pos, stopindex="end")
+                if not idx:
+                    break
+                end_idx = f"{idx}+{len(crit_kw)}c"
+                self._chat_log.tag_add("severity_critical", idx, end_idx)
+                pos = end_idx
+        for bullet_kw in ("▸ [Cảnh báo]", "▸ [Sự kiện]", "▸ Máy:", "🛡️ Hành động AI Agent đã tự động ngăn chặn:", "🔓 Kết quả giải mã Base64 tự động:"):
+            pos = "1.0"
+            while True:
+                idx = self._chat_log.search(bullet_kw, pos, stopindex="end")
+                if not idx:
+                    break
+                end_idx = f"{idx}+{len(bullet_kw)}c"
+                self._chat_log.tag_add("sub_bullet", idx, end_idx)
+                pos = end_idx
+
     def _stream_agent_response(
         self,
         *,
@@ -1821,8 +2077,8 @@ class GlobalBanApp:
         self._chat_log.insert("end", "\n", "agent_header")
         self._chat_log.configure(state="disabled")
 
-        tokens = re.findall(r"\S+\s*|\n", clean_answer)
-        step_size = 2
+        tokens = re.findall(r"\S+[ \t]*|\n", clean_answer)
+        step_size = 3
 
         def _insert_chunk(idx: int) -> None:
             if self._chat_log is None or not self._chat_log.winfo_exists():
@@ -1833,8 +2089,9 @@ class GlobalBanApp:
                 self._chat_log.insert("end", chunk, "agent_body")
                 self._chat_log.see("end")
                 self._chat_log.configure(state="disabled")
-                self._root.after(18, lambda: _insert_chunk(idx + step_size))
+                self._root.after(14, lambda: _insert_chunk(idx + step_size))
             else:
+                self._highlight_agent_report()
                 self._chat_log.insert("end", "\n" + "─" * 85 + "\n", "meta")
                 self._chat_log.see("end")
                 self._chat_log.configure(state="disabled")
@@ -1849,6 +2106,18 @@ class GlobalBanApp:
 
         _insert_chunk(0)
 
+    def _remove_thinking_indicator(self) -> None:
+        if self._chat_log is None or not self._chat_log.winfo_exists():
+            return
+        try:
+            ranges = self._chat_log.tag_ranges("thinking_indicator")
+            if ranges:
+                self._chat_log.configure(state="normal")
+                self._chat_log.delete(ranges[0], ranges[-1])
+                self._chat_log.configure(state="disabled")
+        except Exception:
+            pass
+
     def _submit_chat(self) -> None:
         question = self._chat_input.get().strip()
         if not question:
@@ -1857,6 +2126,15 @@ class GlobalBanApp:
         if self._chat_entry is not None and self._chat_entry.winfo_exists():
             self._chat_entry.focus_set()
         self._append_chat_message("Bạn", question)
+        if self._chat_log is not None and self._chat_log.winfo_exists():
+            self._chat_log.configure(state="normal")
+            self._chat_log.insert(
+                "end",
+                "\n⏳ AI SOC Agent đang phân tích nhật ký & bằng chứng...\n",
+                ("meta", "thinking_indicator"),
+            )
+            self._chat_log.see("end")
+            self._chat_log.configure(state="disabled")
         threading.Thread(target=self._run_chat_query, args=(question,), daemon=True).start()
 
     def _run_chat_query(self, question: str) -> None:
@@ -1873,17 +2151,26 @@ class GlobalBanApp:
             )
             self._root.after(
                 0,
-                lambda: self._stream_agent_response(
-                    question=question,
-                    clean_answer=clean_answer,
-                    meta=meta,
-                    intent=response.intent,
-                    model_used=response.model_used,
-                    suggestions=response.follow_up_suggestions,
+                lambda: (
+                    self._remove_thinking_indicator(),
+                    self._stream_agent_response(
+                        question=question,
+                        clean_answer=clean_answer,
+                        meta=meta,
+                        intent=response.intent,
+                        model_used=response.model_used,
+                        suggestions=response.follow_up_suggestions,
+                    ),
                 ),
             )
         except Exception as exc:
-            self._root.after(0, lambda: self._append_chat_message("AI SOC Agent", f"[Lỗi xử lý câu hỏi]: {exc}"))
+            self._root.after(
+                0,
+                lambda: (
+                    self._remove_thinking_indicator(),
+                    self._append_chat_message("AI SOC Agent", f"[Lỗi xử lý câu hỏi]: {exc}"),
+                ),
+            )
 
     def _clear_filter_hint(self, entry: tk.Entry) -> None:
         if self._log_filter.get() == self._translate("filter_logs"):

@@ -66,10 +66,24 @@ class PolicyConfig:
 class ActionsConfig:
     dry_run: bool = True
     firewall_command: tuple[str, ...] = (
-        "iptables", "-I", "INPUT", "-s", "{ip}", "-j", "DROP"
+        "netsh",
+        "advfirewall",
+        "firewall",
+        "add",
+        "rule",
+        "name=GlobalBan-AutoBlock-{ip}",
+        "dir=in",
+        "action=block",
+        "remoteip={ip}",
+        "enable=yes",
     )
     rollback_command: tuple[str, ...] = (
-        "iptables", "-D", "INPUT", "-s", "{ip}", "-j", "DROP"
+        "netsh",
+        "advfirewall",
+        "firewall",
+        "delete",
+        "rule",
+        "name=GlobalBan-AutoBlock-{ip}",
     )
 
 
@@ -188,14 +202,32 @@ def load_config(path: str | Path) -> AppConfig:
             firewall_command=_string_tuple(
                 actions.get(
                     "firewall_command",
-                    ("iptables", "-I", "INPUT", "-s", "{ip}", "-j", "DROP"),
+                    (
+                        "netsh",
+                        "advfirewall",
+                        "firewall",
+                        "add",
+                        "rule",
+                        "name=GlobalBan-AutoBlock-{ip}",
+                        "dir=in",
+                        "action=block",
+                        "remoteip={ip}",
+                        "enable=yes",
+                    ),
                 ),
                 "actions.firewall_command",
             ),
             rollback_command=_string_tuple(
                 actions.get(
                     "rollback_command",
-                    ("iptables", "-D", "INPUT", "-s", "{ip}", "-j", "DROP"),
+                    (
+                        "netsh",
+                        "advfirewall",
+                        "firewall",
+                        "delete",
+                        "rule",
+                        "name=GlobalBan-AutoBlock-{ip}",
+                    ),
                 ),
                 "actions.rollback_command",
             ),

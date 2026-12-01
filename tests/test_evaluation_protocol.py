@@ -98,3 +98,59 @@ def test_three_way_benchmark_sigma_ueba_and_combined_with_discrepancy_explanatio
     assert comb_m["fp"] == 0
     assert comb_m["fn"] == 0
 
+    # Verify Self-Evolving Dynamic Sigma auto-generated rules for case-07, case-08, case-09
+    auto_rules = results.get("auto_generated_dynamic_sigma_rules", [])
+    assert len(auto_rules) == 3
+    evolved_cases = {r["created_from_case"] for r in auto_rules}
+    assert "case-07-attack-lotl-offhours-staging" in evolved_cases
+    assert "case-08-attack-greyzone-in-hours-certutil-lolbin" in evolved_cases
+    assert "case-09-attack-killchain-discovery-to-registry-run" in evolved_cases
+    assert all(r["hot_reload_verified"] is True for r in auto_rules)
+
+
+def test_dynamic_sigma_yaml_reload_and_adaptive_role_threshold(tmp_path):
+    from globalban.baseline.entity_profiler import EntityProfile
+    from globalban.detection.dynamic_sigma import DynamicSigmaEngine, DynamicSigmaRule
+
+    yaml_path = tmp_path / "dynamic_sigma_generated.yml"
+    engine = DynamicSigmaEngine(rules_path=yaml_path)
+
+    # 1. Add a low-level discovery rule and verify adaptive role threshold on Developer vs Office user
+    recon_rule = DynamicSigmaRule(
+        id="sigma-dyn-test-whoami",
+        title="Whoami Recon Command",
+        mitre_technique="T1033",
+        tactic="discovery",
+        level="low",
+        event_ids=(4688,),
+        image_contains=("whoami.exe",),
+        source="yaml_dynamic",
+    )
+    engine.dynamic_rules[recon_rule.id] = recon_rule
+    engine.save_yaml_rules()
+
+    reloaded_engine = DynamicSigmaEngine(rules_path=yaml_path)
+    assert "sigma-dyn-test-whoami" in reloaded_engine.dynamic_rules
+
+    dev_profile = EntityProfile(host="DESKTOP-3K305I1", username="user_dev", role="dev", working_hours_range=(9, 19))
+    dev_profile.executables["whoami.exe"] = 10
+    office_profile = EntityProfile(host="DESKTOP-3K305I1", username="user_vanphong", role="vanphong", working_hours_range=(8, 17))
+
+    sample_events = [
+        {
+            "timestamp": "2026-11-10T10:30:00Z",
+            "event_id": 4688,
+            "fields": {"NewProcessName": "C:\\Windows\\System32\\whoami.exe", "CommandLine": "whoami /all"},
+        }
+    ]
+
+    # Developer in working hours -> suppressed to informational (no alert)
+    dev_eval = reloaded_engine.evaluate_events(sample_events, profile=dev_profile, ueba_score=10)
+    assert dev_eval["detected"] is False
+    assert "sigma-dyn-test-whoami" in dev_eval["suppressed_rule_ids"]
+
+    # Office user -> promoted to high alert
+    office_eval = reloaded_engine.evaluate_events(sample_events, profile=office_profile, ueba_score=65)
+    assert office_eval["detected"] is True
+    assert "high" in office_eval["matched_levels"]
+

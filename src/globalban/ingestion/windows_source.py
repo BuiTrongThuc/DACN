@@ -14,12 +14,13 @@ logger = logging.getLogger(__name__)
 def _powershell_script(log_names: Sequence[str], lookback_seconds: int) -> str:
     quoted_names = ",".join("'" + name.replace("'", "''") + "'" for name in log_names)
     return f"""
+# GLOBALBAN_INTERNAL_POLL
 $start = (Get-Date).AddSeconds(-{lookback_seconds})
 $logs = @({quoted_names})
     $events = foreach ($log in $logs) {{
     try {{
         Get-WinEvent -LogName $log -MaxEvents 1000 -ErrorAction Stop |
-            Where-Object {{ $_.TimeCreated -ge $start }}
+            Where-Object {{ $_.TimeCreated -ge $start -and $_.Message -notmatch 'GLOBALBAN_INTERNAL_POLL' -and $_.Message -notmatch 'GlobalBan channel unavailable:' }}
     }} catch {{
         [Console]::Error.WriteLine("GlobalBan channel unavailable: $log - $($_.Exception.Message)")
     }}
@@ -29,6 +30,9 @@ $events |
     ForEach-Object {{ [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.ToXml())) }}
 exit 0
 """
+
+
+_WARNED_UNAVAILABLE_CHANNELS: set[str] = set()
 
 
 def read_windows_events(
@@ -65,8 +69,14 @@ def read_windows_events(
             detail or "channel unavailable; continuing with available channels",
         )
     for error_line in result.stderr.splitlines():
-        if error_line.strip():
-            logger.warning(error_line.strip())
+        cleaned_err = error_line.strip()
+        if not cleaned_err:
+            continue
+        if cleaned_err.startswith("GlobalBan channel unavailable:"):
+            if cleaned_err in _WARNED_UNAVAILABLE_CHANNELS:
+                continue
+            _WARNED_UNAVAILABLE_CHANNELS.add(cleaned_err)
+        logger.warning(cleaned_err)
     records: list[str] = []
     for line in result.stdout.splitlines():
         try:

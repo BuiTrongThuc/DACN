@@ -1,6 +1,7 @@
 """Explainable correlation of Windows events into behavior candidates."""
 
-from collections import deque
+import math
+from collections import Counter, deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from ipaddress import IPv4Address, IPv6Address
@@ -9,6 +10,16 @@ from globalban.detection.baseline import BehaviorBaseline
 from globalban.models.events import WindowsEvent
 
 IPAddress = IPv4Address | IPv6Address
+
+
+def calculate_shannon_entropy(text: str) -> float:
+    """Compute Shannon Entropy H(X) = -sum(p_i * log2(p_i)) in bits per character."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return 0.0
+    length = len(cleaned)
+    counts = Counter(cleaned)
+    return round(-sum((c / length) * math.log2(c / length) for c in counts.values()), 4)
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,4 +146,9 @@ class SequenceCorrelator:
         if any(token in behavior_text for token in ("wevtutil", "clear-eventlog", "auditpol")):
             score += 80
             reasons.append("audit or log manipulation behavior")
+        if current.command_line and len(current.command_line.strip()) >= 36:
+            entropy = calculate_shannon_entropy(current.command_line)
+            if entropy >= 4.45:
+                score += 20
+                reasons.append(f"high command-line Shannon entropy ({entropy:.2f} bits/char)")
         return score, reasons

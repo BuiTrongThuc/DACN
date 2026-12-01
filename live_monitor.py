@@ -31,6 +31,7 @@ from globalban.actions.block_ip import IPBlocker
 from globalban.actions.enforcer import ActionEnforcer, AutonomousPreventionResult
 from globalban.audit.logger import AuditLogger
 from globalban.detection.baseline import BehaviorBaseline
+from globalban.detection.dynamic_sigma import DynamicSigmaEngine
 from globalban.detection.sequence import SequenceCorrelator, RiskCandidate
 from globalban.ingestion.windows_source import follow_windows_events
 from globalban.ingestion.parser import parse_windows_security_event
@@ -178,6 +179,8 @@ def main() -> None:
         baseline = BehaviorBaseline(warmup_events=20)
 
     correlator = SequenceCorrelator(window_seconds=300, baseline=baseline)
+    dynamic_sigma = DynamicSigmaEngine()
+    print(f"[{C.GREEN}OK{C.RESET}] Nạp Sigma Động Tự Tiến Hóa: {len(dynamic_sigma.dynamic_rules)} luật từ {dynamic_sigma.rules_path}")
     blocker = IPBlocker(
         command_template=(
             "netsh",
@@ -248,6 +251,9 @@ def main() -> None:
             ev = parse_windows_security_event(xml_record)
             if ev is None:
                 continue
+            cmd_check = (ev.command_line or "")
+            if "GLOBALBAN_INTERNAL_POLL" in cmd_check or "GlobalBan channel unavailable:" in cmd_check or "Get-Date).AddSeconds(-" in cmd_check:
+                continue
 
             total_events += 1
             if ev.host:
@@ -273,8 +279,33 @@ def main() -> None:
                     event_time=ev.timestamp.isoformat(),
                 )
 
-            # Chấm điểm UEBA + Correlator -> AI Agent tự động ngăn chặn ngay lập tức
+            # Chấm điểm UEBA + Correlator + Sigma Động Tự Tiến Hóa -> AI Agent tự động ngăn chặn ngay lập tức
             candidate = correlator.add(ev)
+            dyn_eval = dynamic_sigma.evaluate_events([ev], ueba_score=candidate.score if candidate else 0)
+            if dyn_eval["detected"] and candidate is None:
+                matched_dyn_ids = ", ".join(dyn_eval["matched_rule_ids"])
+                candidate = RiskCandidate(
+                    timestamp=ev.timestamp,
+                    host=ev.host or ev.provider,
+                    username=ev.username,
+                    source_ip=ev.source_ip,
+                    score=85,
+                    reasons=(f"matched self-evolving Dynamic Sigma rule ({matched_dyn_ids})",),
+                    event_ids=(ev.event_id,),
+                )
+            elif candidate is not None and candidate.score >= ALERT_THRESHOLD and not dyn_eval["detected"]:
+                # Tự động tiến hóa: sinh luật Sigma Động mới nếu phát hiện hành vi tấn công mới vượt ngưỡng
+                new_dyn_rule = dynamic_sigma.auto_generate_rule_from_anomaly(
+                    case_id=f"live-eid-{ev.event_id}-{int(time.time())}",
+                    technique_id="T1059",
+                    technique_name=f"Live Anomaly on {ev.host or 'Windows'}",
+                    events=[ev],
+                    ueba_reasons=candidate.reasons,
+                    persist=True,
+                )
+                if new_dyn_rule is not None:
+                    print(f"  {C.CYAN}[SELF-EVOLVING SIGMA]{C.RESET} Đã tự động sinh & nạp nóng luật mới: {new_dyn_rule.id}")
+
             if candidate is not None and candidate.score >= ALERT_THRESHOLD:
                 total_alerts += 1
                 preventions = enforcer.auto_prevent(

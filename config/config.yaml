@@ -22,27 +22,29 @@ policy:
 actions:
   dry_run: true
   firewall_command:
-  - iptables
-  - -I
-  - INPUT
-  - -s
-  - '{ip}'
-  - -j
-  - DROP
+  - netsh
+  - advfirewall
+  - firewall
+  - add
+  - rule
+  - name=GlobalBan-AutoBlock-{ip}
+  - dir=in
+  - action=block
+  - remoteip={ip}
+  - enable=yes
   rollback_command:
-  - iptables
-  - -D
-  - INPUT
-  - -s
-  - '{ip}'
-  - -j
-  - DROP
+  - netsh
+  - advfirewall
+  - firewall
+  - delete
+  - rule
+  - name=GlobalBan-AutoBlock-{ip}
 audit:
   path: globalban-audit.jsonl
 ai:
   enabled: true
   provider: ollama
-  base_url: http://localhost:11434/v1
+  base_url: http://127.0.0.1:11434/v1
   model: qwen2.5:7b-instruct
 hardware:
   os: Windows 11 64-bit
@@ -50,7 +52,8 @@ hardware:
   cpu: AMD Ryzen 5 7535HS with Radeon Graphics (6 Cores, 12 Threads)
   ram_gb: 16
   gpu: NVIDIA GeForce RTX 2050 Laptop GPU (4GB GDDR6 VRAM + Hybrid DDR5 RAM)
-  local_ai_runtime: Ollama / LM Studio (100% Local Hybrid GPU+RAM Inference, 15-25 tokens/s)
+  local_ai_runtime: Ollama / LM Studio (100% Local Hybrid GPU+RAM Inference, 15-25
+    tokens/s)
   open_models:
   - qwen2.5:7b-instruct
   - deepseek-r1:7b

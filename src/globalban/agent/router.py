@@ -160,20 +160,22 @@ def choose_prevention_actions(
                             action_type="terminate_process",
                             target=f"PID {pid_val} ({exe_basename or 'suspicious_process'})",
                             command=("taskkill", "/F", "/PID", pid_val),
-                            reason=f"Tự động chấm dứt tiến trình bất thường PID {pid_val} ({reason_text})",
+                            reason=f"Tự động chấm dứt tiến trình bất thường theo đúng PID {pid_val} ({reason_text})",
                             mitre_attack=plan.mitre_attack,
                         )
                     )
-            elif exe_basename and exe_basename not in _PROTECTED_PROCESS_NAMES:
-                key = ("terminate_process", exe_basename)
+            else:
+                # An toàn thực thi: Không dùng fallback 'taskkill /F /IM <exe>' khi thiếu PID để tránh Self-DoS (giết nhầm toàn bộ phiên hệ thống)
+                safe_target = f"{exe_basename or 'suspicious_script'} (chưa có PID - cô lập an toàn, không dùng /IM)"
+                key = ("containment_alert", safe_target)
                 if key not in seen_keys:
                     seen_keys.add(key)
                     actions.append(
                         PreventionAction(
-                            action_type="terminate_process",
-                            target=exe_basename,
-                            command=("taskkill", "/F", "/IM", exe_basename),
-                            reason=f"Tự động ngăn chặn và dừng tiến trình {exe_basename} ({reason_text})",
+                            action_type="containment_alert",
+                            target=safe_target,
+                            command=("cmd.exe", "/c", f"echo GlobalBan containment logged for {exe_basename or 'script'} (no PID)"),
+                            reason=f"Phát hiện tiến trình/script bất thường nhưng không có PID; ghi nhận cô lập an toàn thay vì taskkill /IM ({reason_text})",
                             mitre_attack=plan.mitre_attack,
                         )
                     )
@@ -239,10 +241,10 @@ def choose_prevention_actions(
         user_target = observed[-1].username if observed and observed[-1].username else "unknown"
         actions.append(
             PreventionAction(
-                action_type="terminate_process",
-                target=f"{host_target}:{user_target} (cô lập phiên bất thường)",
-                command=("taskkill", "/F", "/FI", f"USERNAME eq {user_target}", "/IM", "powershell.exe"),
-                reason=f"Tự động cô lập và chặn phiên thực thi bất thường trên {host_target} ({reason_text})",
+                action_type="containment_alert",
+                target=f"{host_target}:{user_target} (cô lập phiên bất thường an toàn - không dùng taskkill /IM)",
+                command=("cmd.exe", "/c", f"echo GlobalBan safe session containment triggered for {host_target}:{user_target}"),
+                reason=f"Tự động kích hoạt cảnh báo cô lập phiên bất thường trên {host_target} mà không giết tiến trình hàng loạt theo /IM ({reason_text})",
                 mitre_attack=plan.mitre_attack,
             )
         )

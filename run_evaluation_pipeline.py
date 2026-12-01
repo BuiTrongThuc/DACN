@@ -154,22 +154,22 @@ def main() -> None:
     um = bench_results["ueba_metrics"]
     cm = bench_results["combined_metrics"]
 
-    print("\n" + "=" * 108)
+    print("\n" + "=" * 116)
     print(
-        f"{'PHƯƠNG PHÁP PHÁT HIỆN':<26} | {'ĐÚNG (TP)':<9} | {'BÁO NHẦM (FP)':<13} | {'BỎ SÓT (FN)':<11} | "
+        f"{'PHƯƠNG PHÁP PHÁT HIỆN':<34} | {'ĐÚNG (TP)':<9} | {'BÁO NHẦM (FP)':<13} | {'BỎ SÓT (FN)':<11} | "
         f"{'PRECISION':<9} | {'RECALL':<8} | {'F1-SCORE':<8} | {'THỜI GIAN TB'}"
     )
-    print("-" * 108)
+    print("-" * 116)
     for label, m in (
-        ("1. Luật Sigma Tĩnh", sm),
+        ("1. Luật Sigma Tĩnh (Static)", sm),
         ("2. Mô hình Hành vi UEBA", um),
-        ("3. Kết hợp (Sigma + UEBA)", cm),
+        ("3. Kết hợp (UEBA+ReAct+Sigma Động)", cm),
     ):
         print(
-            f"{label:<26} | {m['tp']:<9d} | {m['fp']:<13d} | {m['fn']:<11d} | "
+            f"{label:<34} | {m['tp']:<9d} | {m['fp']:<13d} | {m['fn']:<11d} | "
             f"{m['precision']:>7.2f}%  | {m['recall']:>6.2f}%  | {m['f1']:<8.4f} | {m['avg_detection_time_ms']:.3f} ms"
         )
-    print("=" * 108)
+    print("=" * 116)
 
     # 4. Giải thích chi tiết ca nào UEBA bắt được mà Sigma bỏ sót và ngược lại
     print("\n[4/5] Phân tích chuyên sâu sự phân hóa kết quả giữa Sigma và UEBA:")
@@ -190,6 +190,15 @@ def main() -> None:
         print(f"     • [{item['case_id']}] ({item['technique_id']} - {item['name']}):")
         print(f"       - Giải thích: {item['explanation']}")
 
+    auto_rules = bench_results.get("auto_generated_dynamic_sigma_rules") or []
+    print(f"\n  D. SIGMA ĐỘNG TỰ TIẾN HÓA — AI REACT TỰ ĐỘNG SINH {len(auto_rules)} LUẬT SIGMA YAML MỚI ({bench_results.get('dynamic_sigma_yaml_path')}):")
+    for ar in auto_rules:
+        print(
+            f"     • [{ar['rule_id']}] (từ {ar['created_from_case']} | MITRE {ar['mitre_technique']}) "
+            f"-> Image={ar['image_contains']} | CmdTokens={ar['command_line_contains']} "
+            f"| Hot-Reload Verified={ar['hot_reload_verified']} ({ar['subsequent_match_time_ms']:.3f} ms)"
+        )
+
     # Lưu kết quả tổng hợp vào evaluation-report.json
     full_eval_payload = {
         "hardware_configuration": hw_specs,
@@ -200,6 +209,11 @@ def main() -> None:
             "sigma": sm,
             "ueba": um,
             "combined_sigma_ueba": cm,
+        },
+        "self_evolving_dynamic_sigma": {
+            "yaml_file": bench_results.get("dynamic_sigma_yaml_path", "rules/dynamic_sigma_generated.yml"),
+            "auto_generated_rules_count": len(auto_rules),
+            "auto_generated_rules": auto_rules,
         },
         "discrepancy_analysis": {
             "ueba_caught_sigma_missed": bench_results["ueba_caught_sigma_missed"],

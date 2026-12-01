@@ -241,6 +241,7 @@ class AgentRuntime:
         final_conclusion = ""
         fallback_used = False
         fallback_fn_list = list(fallback_llm_step_fns)
+        llm_available = llm_step_fn is not None or bool(fallback_fn_list)
 
         messages: list[dict[str, str]] = [
             {"role": "system", "content": REACT_SYSTEM_PROMPT},
@@ -262,7 +263,7 @@ class AgentRuntime:
 
         for step_idx in range(1, max_steps + 1):
             decision: dict[str, Any] | None = None
-            if llm_step_fn is not None:
+            if llm_available and llm_step_fn is not None:
                 try:
                     raw_reply = llm_step_fn(messages)
                     decision = parse_react_decision(raw_reply or "")
@@ -270,7 +271,7 @@ class AgentRuntime:
                     decision = None
 
             # Method 2: Auto-Fallback Chain across secondary local models if primary model fails or outputs invalid JSON
-            if decision is None and fallback_fn_list:
+            if llm_available and decision is None and fallback_fn_list:
                 for fb_model_name, fb_fn in fallback_fn_list:
                     try:
                         raw_reply = fb_fn(messages)
@@ -289,6 +290,8 @@ class AgentRuntime:
             if decision is None:
                 if llm_step_fn is not None or fallback_fn_list:
                     fallback_used = True
+                # Circuit-breaker: once all LLM candidates fail/timeout on a step, run remaining steps immediately via fast local ReAct policy
+                llm_available = False
                 decision = self._local_react_detector_step(
                     step_idx=step_idx,
                     query=query,
