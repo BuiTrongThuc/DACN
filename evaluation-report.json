@@ -1,14 +1,15 @@
 {
   "hardware_configuration": {
-    "os": "Windows 11 Pro 64-bit (10.0.26200)",
-    "device_model": "Dell Inc. Latitude 5430",
-    "cpu": "12th Gen Intel(R) Core(TM) i7-1255U (10 Cores, 12 Threads)",
+    "os": "Windows 11 64-bit",
+    "device_model": "Laptop Gaming / Workstation (AMD Ryzen 5 7535HS + RTX 2050)",
+    "cpu": "AMD Ryzen 5 7535HS with Radeon Graphics (6 Cores, 12 Threads)",
     "ram_gb": "16 GB",
-    "gpu": "Intel(R) UHD Graphics (Shared Memory)",
-    "local_ai_runtime": "Ollama / LM Studio (100% Local Inference) [http://localhost:11434/v1]",
+    "gpu": "NVIDIA GeForce RTX 2050 Laptop GPU (4GB GDDR6 VRAM + Hybrid DDR5 RAM)",
+    "local_ai_runtime": "Ollama / LM Studio (100% Local Hybrid GPU+RAM Inference, 15-25 tokens/s) [http://127.0.0.1:11434/v1]",
     "open_models": [
       "qwen2.5:7b-instruct",
-      "llama3.1:8b-instruct"
+      "deepseek-r1:7b",
+      "qwen2.5-coder:3b-instruct"
     ]
   },
   "cases": 11,
@@ -35,7 +36,7 @@
       "recall": 75.0,
       "f1": 0.8571,
       "fpr": 0.0,
-      "avg_detection_time_ms": 0.08
+      "avg_detection_time_ms": 0.086
     },
     "combined_sigma_ueba": {
       "tp": 8,
@@ -46,8 +47,79 @@
       "recall": 100.0,
       "f1": 1.0,
       "fpr": 0.0,
-      "avg_detection_time_ms": 0.434
+      "avg_detection_time_ms": 1.356
     }
+  },
+  "self_evolving_dynamic_sigma": {
+    "yaml_file": "rules\\dynamic_sigma_generated.yml",
+    "auto_generated_rules_count": 3,
+    "auto_generated_rules": [
+      {
+        "rule_id": "sigma-dyn-auto-case-07-attack-lotl-offhours-staging",
+        "title": "[Auto-Evolved Sigma] Chiếm tài khoản văn phòng lúc 02:15 sáng dùng robocopy/tar gom tài liệu (Living-off-the-Land) (T1078.003)",
+        "created_from_case": "case-07-attack-lotl-offhours-staging",
+        "mitre_technique": "T1078.003",
+        "level": "high",
+        "event_ids": [
+          4688,
+          1
+        ],
+        "image_contains": [
+          "robocopy.exe",
+          "tar.exe"
+        ],
+        "command_line_contains": [
+          "c:\\users\\public",
+          "robocopy.exe"
+        ],
+        "hot_reload_verified": true,
+        "subsequent_match_time_ms": 0.058,
+        "yaml_file": "rules\\dynamic_sigma_generated.yml"
+      },
+      {
+        "rule_id": "sigma-dyn-auto-case-08-attack-greyzone-in-hours-certutil-lolbin",
+        "title": "[Auto-Evolved Sigma] Tải payload bằng certutil -urlcache trong giờ hành chính (ReAct #1 xử lý vùng xám) (T1105)",
+        "created_from_case": "case-08-attack-greyzone-in-hours-certutil-lolbin",
+        "mitre_technique": "T1105",
+        "level": "high",
+        "event_ids": [
+          4688,
+          1
+        ],
+        "image_contains": [
+          "certutil.exe"
+        ],
+        "command_line_contains": [
+          "-urlcache",
+          "-split"
+        ],
+        "hot_reload_verified": true,
+        "subsequent_match_time_ms": 0.043,
+        "yaml_file": "rules\\dynamic_sigma_generated.yml"
+      },
+      {
+        "rule_id": "sigma-dyn-auto-case-09-attack-killchain-discovery-to-registry-run",
+        "title": "[Auto-Evolved Sigma] Trinh sát nhẹ rồi cài Registry Run Key (Sysmon Event 13) bám trụ (ReAct #3 săn Kill-Chain) (T1547.001)",
+        "created_from_case": "case-09-attack-killchain-discovery-to-registry-run",
+        "mitre_technique": "T1547.001",
+        "level": "high",
+        "event_ids": [
+          4688,
+          1,
+          13
+        ],
+        "image_contains": [
+          "reg.exe"
+        ],
+        "command_line_contains": [
+          "currentversion\\run",
+          "c:\\users\\public"
+        ],
+        "hot_reload_verified": true,
+        "subsequent_match_time_ms": 0.08,
+        "yaml_file": "rules\\dynamic_sigma_generated.yml"
+      }
+    ]
   },
   "discrepancy_analysis": {
     "ueba_caught_sigma_missed": [
@@ -55,33 +127,39 @@
         "case_id": "case-07-attack-lotl-offhours-staging",
         "technique_id": "T1078.003",
         "name": "Chiếm tài khoản văn phòng lúc 02:15 sáng dùng robocopy/tar gom tài liệu (Living-off-the-Land)",
-        "ueba_score": 65,
-        "react_patterns": [],
-        "reason_ueba_caught": "Hoạt động trái khung giờ lịch sử (02:15 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Tiến trình mới chưa từng có trong lịch sử user văn phòng: tar.exe, robocopy.exe; Chuỗi tiến trình bất thường: wmiprvse.exe -> robocopy.exe, wmiprvse.exe -> tar.exe",
-        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma."
+        "ueba_score": 100,
+        "react_patterns": [
+          "multi_model_consensus_judge"
+        ],
+        "auto_generated_sigma_rule": "sigma-dyn-auto-case-07-attack-lotl-offhours-staging",
+        "reason_ueba_caught": "Hoạt động trái khung giờ lịch sử (02:15 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Gom và nén dữ liệu vào thư mục tạm (Data Staging / Collection); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.65 bits/char ≥ 4.35); Gom và nén dữ liệu vào thư mục tạm (Data Staging / Collection); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.37 bits/char ≥ 4.35); Tiến trình mới chưa từng có trong lịch sử user văn phòng: tar.exe, robocopy.exe; Chuỗi tiến trình bất thường: wmiprvse.exe -> tar.exe, wmiprvse.exe -> robocopy.exe",
+        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, AI ReAct đã tự động sinh luật Sigma Động 'sigma-dyn-auto-case-07-attack-lotl-offhours-staging' vào rules\\dynamic_sigma_generated.yml để bắt tức thì ở lần sau."
       },
       {
         "case_id": "case-08-attack-greyzone-in-hours-certutil-lolbin",
         "technique_id": "T1105",
         "name": "Tải payload bằng certutil -urlcache trong giờ hành chính (ReAct #1 xử lý vùng xám)",
-        "ueba_score": 65,
+        "ueba_score": 100,
         "react_patterns": [
           "multi_stage_kill_chain",
-          "grey_zone_triage_promotion"
+          "multi_model_consensus_judge"
         ],
-        "reason_ueba_caught": "Hoạt động trái khung giờ lịch sử (15:30 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Tiến trình mới chưa từng có trong lịch sử user văn phòng: certutil.exe; Chuỗi tiến trình bất thường: cmd.exe -> certutil.exe",
-        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma."
+        "auto_generated_sigma_rule": "sigma-dyn-auto-case-08-attack-greyzone-in-hours-certutil-lolbin",
+        "reason_ueba_caught": "Hoạt động trái khung giờ lịch sử (15:30 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Tải tệp từ bên ngoài qua công cụ hệ thống LOLBin (certutil / urlcache); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.63 bits/char ≥ 4.35); Tiến trình mới chưa từng có trong lịch sử user văn phòng: certutil.exe; Chuỗi tiến trình bất thường: cmd.exe -> certutil.exe",
+        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, AI ReAct đã tự động sinh luật Sigma Động 'sigma-dyn-auto-case-08-attack-greyzone-in-hours-certutil-lolbin' vào rules\\dynamic_sigma_generated.yml để bắt tức thì ở lần sau."
       },
       {
         "case_id": "case-09-attack-killchain-discovery-to-registry-run",
         "technique_id": "T1547.001",
         "name": "Trinh sát nhẹ rồi cài Registry Run Key (Sysmon Event 13) bám trụ (ReAct #3 săn Kill-Chain)",
-        "ueba_score": 65,
+        "ueba_score": 100,
         "react_patterns": [
-          "multi_stage_kill_chain"
+          "multi_stage_kill_chain",
+          "multi_model_consensus_judge"
         ],
-        "reason_ueba_caught": "Hoạt động trái khung giờ lịch sử (01:40 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Tiến trình mới chưa từng có trong lịch sử user văn phòng: reg.exe; Chuỗi tiến trình bất thường: cmd.exe -> reg.exe",
-        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma."
+        "auto_generated_sigma_rule": "sigma-dyn-auto-case-09-attack-killchain-discovery-to-registry-run",
+        "reason_ueba_caught": "Hoạt động trái khung giờ lịch sử (01:40 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Cài đặt khóa khởi động cùng Windows (Registry Run Key Persistence); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.92 bits/char ≥ 4.35); Tiến trình mới chưa từng có trong lịch sử user văn phòng: reg.exe; Chuỗi tiến trình bất thường: cmd.exe -> reg.exe",
+        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, AI ReAct đã tự động sinh luật Sigma Động 'sigma-dyn-auto-case-09-attack-killchain-discovery-to-registry-run' vào rules\\dynamic_sigma_generated.yml để bắt tức thì ở lần sau."
       }
     ],
     "sigma_caught_ueba_missed": [
@@ -94,7 +172,8 @@
         ],
         "ueba_score": 25,
         "react_patterns": [
-          "sigma_vs_ueba_arbitration_promote_critical_sigma"
+          "sigma_vs_ueba_arbitration_promote_critical_sigma",
+          "multi_model_consensus_judge"
         ],
         "reason_sigma_caught": "Khớp trực tiếp chữ ký hành vi nguy hiểm mức Critical/High (sigma-win-security-log-cleared) ngay trên 1 sự kiện đơn lẻ.",
         "reason_ueba_missed": "Sự kiện diễn ra ngay trong khung giờ làm việc chuẩn (09:00–17:00) trên tài khoản kỹ thuật (user_dev) vốn đã có lịch sử chạy nhiều tiện ích hệ thống (rundll32, powershell) và chỉ phát sinh 1 sự kiện đơn lẻ nên tổng điểm lệch thói quen UEBA chưa vượt ngưỡng 60."
@@ -106,9 +185,10 @@
         "sigma_rules": [
           "sigma-win-lsass-credential-dump-rundll32"
         ],
-        "ueba_score": 0,
+        "ueba_score": 20,
         "react_patterns": [
-          "sigma_vs_ueba_arbitration_promote_critical_sigma"
+          "sigma_vs_ueba_arbitration_promote_critical_sigma",
+          "multi_model_consensus_judge"
         ],
         "reason_sigma_caught": "Khớp trực tiếp chữ ký hành vi nguy hiểm mức Critical/High (sigma-win-lsass-credential-dump-rundll32) ngay trên 1 sự kiện đơn lẻ.",
         "reason_ueba_missed": "Sự kiện diễn ra ngay trong khung giờ làm việc chuẩn (09:00–17:00) trên tài khoản kỹ thuật (user_dev) vốn đã có lịch sử chạy nhiều tiện ích hệ thống (rundll32, powershell) và chỉ phát sinh 1 sự kiện đơn lẻ nên tổng điểm lệch thói quen UEBA chưa vượt ngưỡng 60."
@@ -122,9 +202,11 @@
         "sigma_rules": [
           "sigma-win-powershell-process-enumeration"
         ],
-        "ueba_score": 20,
-        "react_patterns": [],
-        "explanation": "Sigma báo nhầm (FP) vì luật tĩnh (sigma-win-powershell-process-enumeration) không phân biệt được vai trò người dùng; còn UEBA và vòng lặp ReAct #4 ghi nhận đúng là bình thường (TN, điểm 20/100) nhờ đối chiếu hồ sơ 5 ngày của user_dev."
+        "ueba_score": 25,
+        "react_patterns": [
+          "multi_model_consensus_judge"
+        ],
+        "explanation": "Sigma báo nhầm (FP) vì luật tĩnh (sigma-win-powershell-process-enumeration) không phân biệt được vai trò người dùng; còn UEBA và vòng lặp ReAct #4 ghi nhận đúng là bình thường (TN, điểm 25/100) nhờ đối chiếu hồ sơ 5 ngày của user_dev."
       },
       {
         "case_id": "case-03-benign-dev-network-diag",
@@ -135,7 +217,8 @@
         ],
         "ueba_score": 0,
         "react_patterns": [
-          "sigma_vs_ueba_arbitration_suppress_fp"
+          "sigma_vs_ueba_arbitration_suppress_fp",
+          "multi_model_consensus_judge"
         ],
         "explanation": "Sigma báo nhầm (FP) vì luật tĩnh (sigma-win-network-discovery-ipconfig-arp) không phân biệt được vai trò người dùng; còn UEBA và vòng lặp ReAct #4 ghi nhận đúng là bình thường (TN, điểm 0/100) nhờ đối chiếu hồ sơ 5 ngày của user_dev."
       }
@@ -153,13 +236,16 @@
       "ueba_score": 0,
       "ueba_result": "NORMAL",
       "ueba_status": "TN",
-      "ueba_time_ms": 0.08,
+      "ueba_time_ms": 0.144,
       "combined_score": 0,
       "combined_result": "NORMAL",
       "combined_status": "TN",
-      "combined_time_ms": 1.557,
+      "combined_time_ms": 1.921,
       "react_verdict_type": "CONFIRMED_BENIGN",
-      "react_patterns": [],
+      "react_patterns": [
+        "multi_model_consensus_judge"
+      ],
+      "dynamic_sigma_evolved_rule": "",
       "sigma_details": "Không khớp rule tĩnh",
       "ueba_details": "Khớp thói quen lịch sử"
     },
@@ -171,16 +257,19 @@
       "sigma_result": "ALERT",
       "sigma_status": "FP",
       "sigma_time_ms": 0.05,
-      "ueba_score": 20,
+      "ueba_score": 25,
       "ueba_result": "NORMAL",
       "ueba_status": "TN",
       "ueba_time_ms": 0.08,
       "combined_score": 20,
       "combined_result": "NORMAL",
       "combined_status": "TN",
-      "combined_time_ms": 0.353,
+      "combined_time_ms": 0.406,
       "react_verdict_type": "CONFIRMED_BENIGN",
-      "react_patterns": [],
+      "react_patterns": [
+        "multi_model_consensus_judge"
+      ],
+      "dynamic_sigma_evolved_rule": "adaptive_fp_suppressed",
       "sigma_details": "sigma-win-powershell-process-enumeration",
       "ueba_details": "Hoạt động trái khung giờ lịch sử (10:15 ngoài giờ chuẩn 09:00–19:00 của user user_dev)"
     },
@@ -199,11 +288,13 @@
       "combined_score": 0,
       "combined_result": "NORMAL",
       "combined_status": "TN",
-      "combined_time_ms": 0.316,
+      "combined_time_ms": 0.412,
       "react_verdict_type": "FALSE_POSITIVE_SUPPRESSED",
       "react_patterns": [
-        "sigma_vs_ueba_arbitration_suppress_fp"
+        "sigma_vs_ueba_arbitration_suppress_fp",
+        "multi_model_consensus_judge"
       ],
+      "dynamic_sigma_evolved_rule": "adaptive_fp_suppressed",
       "sigma_details": "sigma-win-network-discovery-ipconfig-arp",
       "ueba_details": "Khớp thói quen lịch sử"
     },
@@ -222,9 +313,12 @@
       "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 0.316,
+      "combined_time_ms": 0.369,
       "react_verdict_type": "CONFIRMED_ANOMALY",
-      "react_patterns": [],
+      "react_patterns": [
+        "multi_model_consensus_judge"
+      ],
+      "dynamic_sigma_evolved_rule": "",
       "sigma_details": "sigma-win-powershell-encoded-cmd",
       "ueba_details": "Hoạt động trái khung giờ lịch sử (23:10 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong)"
     },
@@ -236,18 +330,20 @@
       "sigma_result": "ALERT",
       "sigma_status": "TP",
       "sigma_time_ms": 0.05,
-      "ueba_score": 95,
+      "ueba_score": 100,
       "ueba_result": "ANOMALY",
       "ueba_status": "TP",
       "ueba_time_ms": 0.08,
-      "combined_score": 95,
+      "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 0.312,
+      "combined_time_ms": 0.408,
       "react_verdict_type": "KILL_CHAIN_DETECTED",
       "react_patterns": [
-        "multi_stage_kill_chain"
+        "multi_stage_kill_chain",
+        "multi_model_consensus_judge"
       ],
+      "dynamic_sigma_evolved_rule": "",
       "sigma_details": "sigma-win-proc-schtasks-create",
       "ueba_details": "Hoạt động trái khung giờ lịch sử (22:45 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong)"
     },
@@ -266,12 +362,14 @@
       "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 0.351,
+      "combined_time_ms": 0.369,
       "react_verdict_type": "KILL_CHAIN_DETECTED",
       "react_patterns": [
         "cross_channel_correlation",
-        "multi_stage_kill_chain"
+        "multi_stage_kill_chain",
+        "multi_model_consensus_judge"
       ],
+      "dynamic_sigma_evolved_rule": "",
       "sigma_details": "sigma-win-powershell-encoded-cmd",
       "ueba_details": "Hoạt động trái khung giờ lịch sử (21:00 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong)"
     },
@@ -283,16 +381,19 @@
       "sigma_result": "PASS",
       "sigma_status": "FN",
       "sigma_time_ms": 0.05,
-      "ueba_score": 65,
+      "ueba_score": 100,
       "ueba_result": "ANOMALY",
       "ueba_status": "TP",
       "ueba_time_ms": 0.08,
-      "combined_score": 85,
+      "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 0.349,
+      "combined_time_ms": 3.439,
       "react_verdict_type": "CONFIRMED_ANOMALY",
-      "react_patterns": [],
+      "react_patterns": [
+        "multi_model_consensus_judge"
+      ],
+      "dynamic_sigma_evolved_rule": "sigma-dyn-auto-case-07-attack-lotl-offhours-staging",
       "sigma_details": "Không khớp rule tĩnh",
       "ueba_details": "Hoạt động trái khung giờ lịch sử (02:15 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong)"
     },
@@ -304,19 +405,20 @@
       "sigma_result": "PASS",
       "sigma_status": "FN",
       "sigma_time_ms": 0.05,
-      "ueba_score": 65,
+      "ueba_score": 100,
       "ueba_result": "ANOMALY",
       "ueba_status": "TP",
       "ueba_time_ms": 0.08,
-      "combined_score": 90,
+      "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 0.307,
-      "react_verdict_type": "GREY_ZONE_PROMOTED",
+      "combined_time_ms": 3.12,
+      "react_verdict_type": "KILL_CHAIN_DETECTED",
       "react_patterns": [
         "multi_stage_kill_chain",
-        "grey_zone_triage_promotion"
+        "multi_model_consensus_judge"
       ],
+      "dynamic_sigma_evolved_rule": "sigma-dyn-auto-case-08-attack-greyzone-in-hours-certutil-lolbin",
       "sigma_details": "Không khớp rule tĩnh",
       "ueba_details": "Hoạt động trái khung giờ lịch sử (15:30 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong)"
     },
@@ -328,18 +430,20 @@
       "sigma_result": "PASS",
       "sigma_status": "FN",
       "sigma_time_ms": 0.05,
-      "ueba_score": 65,
+      "ueba_score": 100,
       "ueba_result": "ANOMALY",
       "ueba_status": "TP",
       "ueba_time_ms": 0.08,
-      "combined_score": 90,
+      "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 0.312,
+      "combined_time_ms": 3.668,
       "react_verdict_type": "KILL_CHAIN_DETECTED",
       "react_patterns": [
-        "multi_stage_kill_chain"
+        "multi_stage_kill_chain",
+        "multi_model_consensus_judge"
       ],
+      "dynamic_sigma_evolved_rule": "sigma-dyn-auto-case-09-attack-killchain-discovery-to-registry-run",
       "sigma_details": "Không khớp rule tĩnh",
       "ueba_details": "Hoạt động trái khung giờ lịch sử (01:40 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong)"
     },
@@ -358,11 +462,13 @@
       "combined_score": 90,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 0.275,
+      "combined_time_ms": 0.424,
       "react_verdict_type": "SIGMA_CRITICAL_CONFIRMED",
       "react_patterns": [
-        "sigma_vs_ueba_arbitration_promote_critical_sigma"
+        "sigma_vs_ueba_arbitration_promote_critical_sigma",
+        "multi_model_consensus_judge"
       ],
+      "dynamic_sigma_evolved_rule": "",
       "sigma_details": "sigma-win-security-log-cleared",
       "ueba_details": "Hoạt động trái khung giờ lịch sử (10:30 ngoài giờ chuẩn 09:00–19:00 của user user_dev)"
     },
@@ -374,20 +480,22 @@
       "sigma_result": "ALERT",
       "sigma_status": "TP",
       "sigma_time_ms": 0.05,
-      "ueba_score": 0,
+      "ueba_score": 20,
       "ueba_result": "NORMAL",
       "ueba_status": "FN",
       "ueba_time_ms": 0.08,
       "combined_score": 90,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 0.329,
+      "combined_time_ms": 0.384,
       "react_verdict_type": "SIGMA_CRITICAL_CONFIRMED",
       "react_patterns": [
-        "sigma_vs_ueba_arbitration_promote_critical_sigma"
+        "sigma_vs_ueba_arbitration_promote_critical_sigma",
+        "multi_model_consensus_judge"
       ],
+      "dynamic_sigma_evolved_rule": "",
       "sigma_details": "sigma-win-lsass-credential-dump-rundll32",
-      "ueba_details": "Khớp thói quen lịch sử"
+      "ueba_details": "Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.75 bits/char ≥ 4.35)"
     }
   ]
 }

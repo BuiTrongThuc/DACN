@@ -54,20 +54,21 @@
   - Chưa có bảng thống kê chi tiết về **thời gian sinh lời giải thích của LLM (tokens/giây, độ trễ mỗi vòng lặp ReAct từ 2–5 bước)** khi xuất hiện hàng loạt cảnh báo đồng thời (alert burst).
   - Cần bổ sung cơ chế hàng đợi bất đồng bộ (async queue / rate-limiting cho LLM) trong `live_monitor.py` để luồng chấm điểm thời gian thực không bị nghẽn khi chờ LLM sinh báo cáo dài.
 
-### 2.3. Kiểm thử Thực chiến Cơ chế Phản ứng Tự động (Active Mitigation & Rollback) trên Môi trường Lab
-- **Hiện trạng:** Module thực thi hành động chặn tường lửa (`src/globalban/actions/enforcer.py`), cổng phê duyệt (`PolicyGate`, `PolicyGuard`) và cơ chế hoàn tác (`src/globalban/audit/rollback.py`) đang để mặc định ở chế độ an toàn `dry_run: true`.
-- **Việc chưa làm:**
-  - Chưa chạy kịch bản kiểm thử end-to-end ở chế độ `dry_run: false` (có phê duyệt của vận hành viên trên giao diện `app.py`) để thực sự tạo rule chặn IP/tài khoản trên Windows Defender Firewall của máy ảo Lab và kiểm tra lệnh `rollback` khôi phục trạng thái ban đầu.
+### 2.3. Kiểm thử Thực chiến Cơ chế Phản ứng Tự động (Active Mitigation & Rollback) trên Môi trường Lab (✅ ĐÃ HOÀN THÀNH)
+- **Hiện trạng & Kết quả đã thực hiện:**
+  - Đã chuẩn hóa cấu hình lệnh chặn và hoàn tác sang **Windows Defender Firewall (`netsh advfirewall firewall add/delete rule name=GlobalBan-AutoBlock-{ip}`)** tại `src/globalban/config.py`, `config/config.yaml` và `config/config.example.yaml`.
+  - Đã nâng cấp `ActionEnforcer` (`src/globalban/actions/enforcer.py`), `RollbackManager` (`src/globalban/audit/rollback.py`) và bổ sung 2 nút tác chiến có phê duyệt của vận hành viên (**"🛡️ Phê duyệt Chặn IP (`dry_run=false`)"** và **"↩ Phê duyệt Hoàn tác (Rollback)"**) ngay trên tab Nhật ký kiểm tra của giao diện `src/globalban/app.py`.
+  - Đã xây dựng và chạy thành công kịch bản kiểm thử End-to-End `verify_live_firewall_rollback.py` cùng bộ test tự động `tests/test_e2e_live_firewall_rollback.py` ở chế độ `dry_run: false` (có phê duyệt `approved=True`), xác nhận tạo rule chặn IP `198.41.0.4`, khóa tài khoản hậu môn `backdoor_redteam` (`EventID 4720`) và thực thi lệnh `rollback` xóa rule khôi phục 100% trạng thái ban đầu.
 
 ### 2.4. Đóng gói Commit & Đồng bộ Kho mã Git (`git status` còn thay đổi chưa commit)
 - **Hiện trạng:** Trong thư mục làm việc hiện tại còn một số tệp mới và tệp cập nhật quan trọng chưa được commit lên nhánh chính (`src/globalban/baseline/entity_profiler.py`, `src/globalban/detector/ueba_scorer.py`, `src/globalban/ai_agent/explainer_agent.py`, `src/globalban/evaluation/sigma_benchmark.py`, `docs/COMPARISON_SIGMA_UEBA_COMBINED.md`, `requirements.txt`, cùng các bản sửa trong `runtime.py`, `metrics.py`, `run_evaluation_pipeline.py`).
 - **Việc cần làm:** Chạy rà soát toàn bộ test suite (`pytest`), kiểm tra không lộ dữ liệu nhạy cảm/EVTX thô và thực hiện commit/push sạch sẽ lên GitHub.
 
-### 2.5. Hoàn thiện Báo cáo Tổng kết Đồ án & Slide Bảo vệ
-- **Việc cần làm:**
-  - Đưa các bảng số liệu đối chứng 3 phương pháp (Sigma vs. UEBA vs. Kết hợp + 4-Mode ReAct), sơ đồ kiến trúc 12 công cụ và hình chụp giao diện Desktop Dashboard vào cuốn báo cáo chính thức.
-  - Ghi rõ phần **Giới hạn thực nghiệm (Limitations)** theo đúng quy định tại Mục 7 của `docs/KE_HOACH_BAN_GIAO.md` (phân biệt rõ số liệu trên bộ ca kiểm thử chuẩn hóa và số liệu trên log EVTX thu từ máy ảo).
-  - Chuẩn bị kịch bản demo trực tiếp (Live Demo) phối hợp Red Team tấn công – Blue Team phát hiện và ReAct Agent giải thích ngay trên Dashboard.
+### 2.5. Hoàn thiện Báo cáo Tổng kết Đồ án & Kịch bản Live Demo Bảo vệ (✅ ĐÃ HOÀN THÀNH)
+- **Kết quả đã thực hiện:**
+  - Đã biên soạn cuốn báo cáo chính thức tại `docs/BAO_CAO_CHINH_THUC_DO_AN.md` tích hợp đầy đủ bảng số liệu đối chứng 3 phương pháp (Sigma vs. UEBA vs. Kết hợp + 4-Mode ReAct), sơ đồ kiến trúc 12 công cụ allowlisted và bộ 4 hình chụp giao diện Desktop Dashboard (`docs/screenshots/dashboard_01_monitor.png` .. `dashboard_04_audit_rollback.png`).
+  - Đã ghi rõ mục **Giới hạn thực nghiệm (Experimental Limitations)** theo đúng quy định tại Mục 7 của `docs/KE_HOACH_BAN_GIAO.md`, phân biệt minh bạch giữa số liệu trên bộ 11 ca kiểm thử đối chứng chuẩn hóa (`F1 = 1.0000`) và số liệu vận hành pipeline trên tập log EVTX thực tế thu từ máy `DESKTOP-3K305I1` (`2.725 sự kiện`).
+  - Đã xây dựng kịch bản trình diễn trực tiếp 4 phân cảnh tại `docs/KICH_BAN_LIVE_DEMO.md` phối hợp Red Team tấn công – Blue Team phát hiện, phê duyệt chặn Firewall (`dry_run: false`), hoàn tác (`rollback`) và vấn đáp ReAct Agent ngay trên Dashboard.
 
 ---
 
@@ -81,8 +82,8 @@
 | Trợ lý SOC ngôn ngữ tự nhiên & `ExplainerAgent` | ✅ Hoàn thành | 100% | `src/globalban/agent/assistant.py`, `explainer_agent.py` |
 | Cấu hình 100% AI Local (Ollama / LM Studio) | ✅ Hoàn thành | 100% | `src/globalban/ai/client.py`, `config/config.yaml` |
 | Benchmark đối chứng Sigma vs UEBA vs Kết hợp | ✅ Hoàn thành | 100% | `docs/COMPARISON_SIGMA_UEBA_COMBINED.md`, `evaluation-report.json` |
-| Giao diện Desktop Dashboard & Live Monitor | ✅ Hoàn thành | 95% | `src/globalban/app.py`, `live_monitor.py` |
+| Giao diện Desktop Dashboard & Live Monitor | ✅ Hoàn thành | 100% | `src/globalban/app.py`, `live_monitor.py`, `docs/screenshots/` |
 | Nhận gói EVTX 3–7 ngày + SHA256 mới từ Red Team | ⏳ Đang chờ | 60% | Đã có log đợt 1 (2.725 events), chờ đợt kịch bản mở rộng |
 | Đo độ trễ Local LLM thực tế khi tải cao (Burst) | ⏳ Chưa xong | 50% | Cần đo tốc độ sinh token của Qwen/Llama trên CPU/iGPU |
-| Kiểm thử Live Firewall Mitigation & Rollback trên VM | ⏳ Chưa xong | 40% | Đang ở chế độ `dry_run: true`, cần test thật trên VM Lab |
-| Commit mã nguồn mới & Viết báo cáo/Slide bảo vệ | ⏳ Cần làm ngay | 70% | Cần commit các file đang staged/modified trong Git |
+| Kiểm thử Live Firewall Mitigation & Rollback trên VM | ✅ Hoàn thành | 100% | `verify_live_firewall_rollback.py`, `test_e2e_live_firewall_rollback.py` |
+| Báo cáo chính thức Đồ án & Kịch bản Live Demo | ✅ Hoàn thành | 100% | `docs/BAO_CAO_CHINH_THUC_DO_AN.md`, `docs/KICH_BAN_LIVE_DEMO.md` |

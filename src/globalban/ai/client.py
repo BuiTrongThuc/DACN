@@ -29,8 +29,8 @@ from globalban.privacy.payload_builder import (
     build_windows_event_payload,
 )
 
-DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434/v1"
-DEFAULT_LMSTUDIO_BASE_URL = "http://localhost:1234/v1"
+DEFAULT_OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1"
+DEFAULT_LMSTUDIO_BASE_URL = "http://127.0.0.1:1234/v1"
 DEFAULT_LOCAL_MODEL = "qwen2.5:7b-instruct"
 DEFAULT_SMALL_MODEL = "qwen2.5-coder:3b-instruct"
 DEFAULT_CODER_MODEL = "qwen2.5-coder:3b-instruct"
@@ -49,6 +49,11 @@ _CLOUD_DOMAINS = (
     "cohere.ai",
     "mistral.ai",
     "azure.com",
+    "deepseek.com",
+    "openrouter.ai",
+    "groq.com",
+    "together.xyz",
+    "fireworks.ai",
 )
 
 
@@ -56,23 +61,33 @@ def is_local_ai_endpoint(base_url: str) -> bool:
     """Verify that the AI endpoint points to a local or LAN inference runtime (Ollama / LM Studio)."""
     parsed = urlparse(base_url)
     host = (parsed.hostname or "").lower()
+    if not host:
+        return False
     if any(cloud in host for cloud in _CLOUD_DOMAINS):
         return False
-    if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
+    if host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"} or host.endswith(".local"):
         return True
     if host.startswith(("192.168.", "10.", "172.")):
         return True
-    return True
+    # Allow internal/custom hostname without public cloud TLD if used in local lab containers
+    if "." not in host:
+        return True
+    return False
 
 
 def resolve_local_base_url(base_url: str | None = None, provider: str | None = None) -> str:
-    """Resolve and validate the local Ollama or LM Studio endpoint."""
+    """Resolve and validate the local Ollama or LM Studio endpoint (preferring 127.0.0.1 to avoid Windows IPv6 localhost 2s delay)."""
     prov = (provider or os.getenv("GLOBALBAN_AI_PROVIDER") or "ollama").strip().lower()
     candidate = (base_url or os.getenv("GLOBALBAN_AI_BASE_URL") or "").strip().rstrip("/")
     if not candidate or not is_local_ai_endpoint(candidate):
         if prov in {"lmstudio", "lm-studio", "lm_studio"}:
             return DEFAULT_LMSTUDIO_BASE_URL
         return DEFAULT_OLLAMA_BASE_URL
+    # Replace http://localhost:... with http://127.0.0.1:... on Windows so urllib doesn't lose 2.0s on IPv6 ::1 fallback
+    if "://localhost:" in candidate:
+        candidate = candidate.replace("://localhost:", "://127.0.0.1:")
+    elif candidate.endswith("://localhost"):
+        candidate = candidate.replace("://localhost", "://127.0.0.1")
     return candidate
 
 

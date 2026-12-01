@@ -117,7 +117,7 @@ class EgressProxyHandler(BaseHTTPRequestHandler):
 def serve(config: ProxyConfig) -> None:
     server = ThreadingHTTPServer((config.bind_host, config.port), EgressProxyHandler)
     server.proxy_config = config  # type: ignore[attr-defined]
-    print(f"GlobalBan egress proxy listening on {config.bind_host}:{config.port}")
+    print(f"GlobalBan egress proxy listening on {config.bind_host}:{config.port}", flush=True)
     server.serve_forever()
 
 

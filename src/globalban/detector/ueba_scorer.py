@@ -10,13 +10,26 @@ của đúng cặp (Host, User) đó.
 
 from __future__ import annotations
 
+import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
 from globalban.baseline.entity_profiler import EntityProfile, EntityProfiler
+
+
+def calculate_shannon_entropy(text: str) -> float:
+    """Tính độ hỗn loạn thông tin Shannon Entropy H(X) = -sum(p_i * log2(p_i)) (bits/char) cho dòng lệnh."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return 0.0
+    length = len(cleaned)
+    counts = Counter(cleaned)
+    entropy = -sum((count / length) * math.log2(count / length) for count in counts.values())
+    return round(entropy, 4)
 
 
 RECON_COMMANDS = {
@@ -162,12 +175,19 @@ class UEBAScorer:
                     tactic = "persistence"
                     deviation_factors.append("Tạo tác vụ chạy ngầm Scheduled Task (schtasks /create)")
 
-                # Archive Exfiltration Staging (T1560.001)
-                elif "compress-archive" in cmd_lower or "zip" in cmd_lower:
+                # Archive Exfiltration Staging (T1560.001 / T1074.001)
+                elif any(st_tok in cmd_lower for st_tok in ("compress-archive", "zip", "robocopy", "tar.exe", "xcopy")):
                     score += 25
                     primary_technique = "T1560.001"
                     tactic = "collection"
-                    deviation_factors.append("Nén dữ liệu vào thư mục tạm (Compress-Archive / Staging)")
+                    deviation_factors.append("Gom và nén dữ liệu vào thư mục tạm (Data Staging / Collection)")
+
+                # Registry Run Key Persistence (T1547.001)
+                elif "currentversion\\run" in cmd_lower or ("reg.exe" in cmd_lower and " add " in cmd_lower):
+                    score += 30
+                    primary_technique = "T1547.001"
+                    tactic = "persistence"
+                    deviation_factors.append("Cài đặt khóa khởi động cùng Windows (Registry Run Key Persistence)")
 
                 # Reconnaissance: System Discovery (T1082)
                 elif any(re_cmd in cmd_lower for re_cmd in ["systeminfo", "hostname", " ver"]):
@@ -189,6 +209,23 @@ class UEBAScorer:
                     if not primary_technique:
                         primary_technique = "T1016"
                         tactic = "discovery"
+
+                # LOLBin External Download / Payload Ingress (T1105)
+                elif any(lol_tok in cmd_lower for lol_tok in ("-urlcache", "http://", "https://", "bitsadmin", "certutil")):
+                    score += 30
+                    if not primary_technique:
+                        primary_technique = "T1105"
+                        tactic = "command-and-control"
+                    deviation_factors.append("Tải tệp từ bên ngoài qua công cụ hệ thống LOLBin (certutil / urlcache)")
+
+                # Shannon Entropy Analysis for Obfuscated / High-Randomness Command Lines
+                cmd_entropy = calculate_shannon_entropy(cmd)
+                if len(cmd) >= 36 and cmd_entropy >= 4.35:
+                    entropy_bonus = 20 if cmd_entropy >= 4.7 else 15
+                    score += entropy_bonus
+                    deviation_factors.append(
+                        f"Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H={cmd_entropy:.2f} bits/char ≥ 4.35)"
+                    )
 
         # Cộng điểm nếu tiến trình lạ đối với user văn phòng
         if rare_procs:

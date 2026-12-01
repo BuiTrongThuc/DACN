@@ -545,15 +545,19 @@ def build_investigative_registry(
             "active_users": dict(users.most_common(5)),
         }
 
-    # ── ReAct Capability 1 & 4: Anomaly Detection Engine (Sigma vs. UEBA Arbitration & Grey-Zone Triage) ──
+    # ── ReAct Capability 1 & 4: Anomaly Detection Engine (Sigma vs. UEBA Arbitration & Self-Evolving Dynamic Sigma) ──
     def _handle_anomaly_detection_engine(**kwargs: Any) -> dict[str, Any]:
+        from globalban.detection.dynamic_sigma import DynamicSigmaEngine
         from globalban.evaluation.sigma_benchmark import SIGMA_RULES_CATALOG
 
         host_filter = str(kwargs.get("host") or "").strip().lower()
         user_filter = str(kwargs.get("username") or "").strip().lower()
         mode = str(kwargs.get("mode") or "sigma_vs_ueba_arbitration")
 
+        dyn_engine = DynamicSigmaEngine()
         matched_sigma_rules: list[dict[str, str]] = []
+        dynamic_matched_rules: list[str] = []
+
         for item in normalized_events:
             if host_filter and host_filter not in item.get("host", "").lower():
                 continue
@@ -572,9 +576,23 @@ def build_investigative_registry(
                         "level": rule.level,
                         "mitre_technique": rule.mitre_technique,
                         "tactic": rule.tactic,
+                        "source": "static_sigma",
                     }
                     if entry not in matched_sigma_rules:
                         matched_sigma_rules.append(entry)
+            for dyn_rule in dyn_engine.dynamic_rules.values():
+                if dyn_rule.matches_raw(fields, eid):
+                    if dyn_rule.id not in dynamic_matched_rules:
+                        dynamic_matched_rules.append(dyn_rule.id)
+                    dyn_entry = {
+                        "id": dyn_rule.id,
+                        "level": dyn_rule.level,
+                        "mitre_technique": dyn_rule.mitre_technique,
+                        "tactic": dyn_rule.tactic,
+                        "source": dyn_rule.source,
+                    }
+                    if dyn_entry not in matched_sigma_rules:
+                        matched_sigma_rules.append(dyn_entry)
 
         matched_alerts = [
             a
@@ -603,6 +621,8 @@ def build_investigative_registry(
             "mode": mode,
             "sigma_detected": bool(matched_sigma_rules),
             "sigma_matched_rules": matched_sigma_rules,
+            "dynamic_sigma_matched_rules": dynamic_matched_rules,
+            "dynamic_sigma_loaded_count": len(dyn_engine.dynamic_rules),
             "has_high_confidence_sigma": has_high_sigma,
             "initial_ueba_score": max_alert_score,
             "sigma_ueba_conflict": conflict_type,
@@ -676,6 +696,26 @@ def build_investigative_registry(
         }
 
     def _handle_action_enforcer(**kwargs: Any) -> dict[str, Any]:
+        action_type = str(kwargs.get("action_type") or "containment")
+        target = str(kwargs.get("target") or "host")
+        if enforcer is not None and action_type == "block_ip" and target:
+            from ipaddress import ip_address as _ip_addr
+
+            try:
+                ip_obj = _ip_addr(target)
+                enf = enforcer.block_ip(ip_obj, risk_score=int(kwargs.get("risk_score", 85)), approved=True)
+                res = enf.result
+                return {
+                    "tool": "action_enforcer",
+                    "action_type": "block_ip",
+                    "target": target,
+                    "allowed": enf.decision.allowed,
+                    "blocked": bool(res and res.blocked),
+                    "command": list(res.command) if res else [],
+                    "status": "executed" if (res and res.blocked) else "dry_run_enforced",
+                }
+            except ValueError:
+                pass
         if enforcer is not None and hasattr(enforcer, "auto_prevent") and win_events:
             outcomes = enforcer.auto_prevent(win_events, risk_score=int(kwargs.get("risk_score", 80)))
             return {
@@ -684,15 +724,37 @@ def build_investigative_registry(
             }
         return {
             "tool": "action_enforcer",
-            "action_type": str(kwargs.get("action_type") or "containment"),
-            "target": str(kwargs.get("target") or "host"),
+            "action_type": action_type,
+            "target": target,
             "status": "dry_run_enforced",
         }
 
     def _handle_audit_rollback_manager(**kwargs: Any) -> dict[str, Any]:
+        record_id = str(kwargs.get("record_id") or kwargs.get("target") or "latest")
+        if enforcer is not None and hasattr(enforcer, "rollback_ip") and record_id not in {"latest", ""}:
+            from ipaddress import ip_address as _ip_addr
+
+            try:
+                ip_obj = _ip_addr(record_id)
+                res = enforcer.rollback_ip(ip_obj, approved=True)
+                return {
+                    "tool": "audit_rollback_manager",
+                    "record_id": record_id,
+                    "rolled_back": True,
+                    "executed_live": res.blocked,
+                    "command": list(res.command),
+                    "message": res.message,
+                }
+            except (ValueError, KeyError, PermissionError) as exc:
+                return {
+                    "tool": "audit_rollback_manager",
+                    "record_id": record_id,
+                    "rolled_back": False,
+                    "error": str(exc),
+                }
         return {
             "tool": "audit_rollback_manager",
-            "record_id": str(kwargs.get("record_id") or "latest"),
+            "record_id": record_id,
             "rollback_ready": True,
         }
 

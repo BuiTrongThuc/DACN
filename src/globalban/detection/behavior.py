@@ -97,11 +97,11 @@ class WindowsBehaviorDetector:
                 f"fast brute-force: {len(recent_failures)} failures in "
                 f"{int(self._fast_window.total_seconds())} seconds"
             )
-        if not recent_failures:
+        if len(recent_failures) < self._fast_threshold:
             for seconds, threshold in self._slow_tiers:
                 count = sum(1 for item in open_failures if now - item.timestamp <= timedelta(seconds=seconds))
                 if count >= threshold:
-                    score += 45
+                    score += 60
                     reasons.append(f"slow-and-low: {count} failures in {seconds // 3600}h")
                     break
         intervals = [
@@ -119,7 +119,7 @@ class WindowsBehaviorDetector:
             if now - item.timestamp <= self._spray_window and item.username
         }
         if len(spray_users) >= self._spray_users:
-            score += 40
+            score += 65
             reasons.append(f"password spraying: {len(spray_users)} distinct usernames")
         enum_count = sum(
             1 for item in open_failures
@@ -127,7 +127,7 @@ class WindowsBehaviorDetector:
             and now - item.timestamp <= self._spray_window
         )
         if enum_count >= 3:
-            score += 20
+            score += 60
             reasons.append(f"user enumeration: {enum_count} nonexistent-user failures")
 
         distinct_ips = {

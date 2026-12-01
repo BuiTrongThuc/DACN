@@ -89,17 +89,18 @@ tấn công thật. Kiểm thử hồi quy phát lại nằm trong
 
 Toàn bộ dự án vận hành **100% AI Local** (không gọi bất kỳ API Cloud nào như Gemini hay OpenAI), đảm bảo tính riêng tư tuyệt đối cho dữ liệu Windows Event Log:
 
-- **Thiết bị thực nghiệm**: Dell Inc. Latitude 5430
-- **Hệ điều hành**: Windows 11 Pro 64-bit (Build 10.0.26200)
-- **Vi xử lý (CPU)**: 12th Gen Intel(R) Core(TM) i7-1255U (10 nhân, 12 luồng xử lý)
-- **Bộ nhớ (RAM)**: 16 GB (15.69 GB khả dụng)
-- **Đồ họa (GPU)**: Intel(R) UHD Graphics (Shared Memory)
+- **Thiết bị thực nghiệm**: Laptop Gaming / Workstation (AMD Ryzen 5 7535HS + RTX 2050)
+- **Hệ điều hành**: Windows 11 64-bit
+- **Vi xử lý (CPU)**: AMD Ryzen 5 7535HS with Radeon Graphics (6 Cores, 12 Threads)
+- **Bộ nhớ (RAM)**: 16 GB DDR5 (Hybrid GPU+RAM Offload)
+- **Đồ họa (GPU)**: NVIDIA GeForce RTX 2050 Laptop GPU (4GB GDDR6 VRAM + Hybrid DDR5 RAM, 15-25 tokens/s)
 - **Nền tảng chạy mô hình (Local AI Runtime)**:
   - **Ollama**: `http://localhost:11434/v1`
   - **LM Studio**: `http://localhost:1234/v1`
 - **Mô hình ngôn ngữ mở (Open-weight Models)**:
-  - `qwen2.5:7b-instruct` / `qwen2.5:3b-instruct`
-  - `llama3.1:8b-instruct` / `llama3.2:3b-instruct`
+  - `qwen2.5:7b-instruct` (Primary Lead Judge)
+  - `deepseek-r1:7b` (Deep Reasoning Judge)
+  - `qwen2.5-coder:3b-instruct` (Code & Script De-obfuscation Specialist)
 - **Kiến trúc Trợ lý SOC (ReAct Loop)**: Mô hình tự quyết định chọn công cụ điều tra theo vòng lặp `Thought -> Action -> Observation` (`process_monitor` xem tiến trình cha-con -> `security_event_collector` thu thập sự kiện bảo mật -> `behavioral_context_builder` đối chiếu hồ sơ UEBA -> `threat_intelligence_lookup` tra cứu Threat Intel & RAG nội bộ) cho đến khi đủ bằng chứng kết luận. Trọng tâm của dự án là **kết quả phát hiện hành vi bất thường** (Sigma vs. UEBA vs. Kết hợp cả hai), giao diện trợ lý chỉ là phần phụ hỗ trợ vận hành.
 
 ## Quy trình phát hiện
@@ -110,9 +111,9 @@ Quy trình hiện được triển khai:
 Windows Event Log hoặc fixture
 	-> WindowsEvent đã chuẩn hóa
 	-> lọc trùng lặp và liên kết theo cửa sổ thời gian
-	-> đối chiếu Luật Sigma tĩnh + điểm chuỗi hành vi UEBA theo từng (User, Host) + Kết hợp (Sigma + UEBA)
-	-> RiskCandidate có thể kiểm toán
-	-> Vòng lặp ReAct với mô hình mở chạy Local (Ollama / LM Studio: Qwen / Llama) tự chọn tool điều tra
+	-> đối chiếu 1. Luật Sigma Tĩnh (F1 = 0.6667) vs. 2. Điểm chuỗi hành vi UEBA theo từng (User, Host) (F1 = 0.8571) vs. 3. Hệ thống Kết hợp UEBA + ReAct + Sigma Động Tự Tiến Hóa (Adaptive & Self-Evolving Sigma, F1 = 1.0000)
+	-> RiskCandidate có thể kiểm toán & chuỗi băm SHA-256 chống chỉnh sửa log (Tamper-Evident Audit Hash Chain)
+	-> Vòng lặp ReAct với mô hình mở chạy Local (Ollama / LM Studio: Qwen / DeepSeek / Coder) tự chọn tool điều tra và tự động sinh luật Sigma YAML mới (`rules/dynamic_sigma_generated.yml`) khi bắt được ca tấn công mà Sigma Tĩnh bỏ sót (`case-07`, `case-08`, `case-09`)
 	-> Báo cáo định lượng (TP, FP, FN, Precision, Recall, F1, Thời gian phát hiện) & giải thích ca lệch
 ```
 

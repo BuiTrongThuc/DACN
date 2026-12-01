@@ -9,6 +9,7 @@ from typing import Any, Iterable
 
 from globalban.actions.block_ip import BlockResult, IPBlocker
 from globalban.agent.router import PreventionAction, choose_prevention_actions
+from globalban.audit.rollback import ActionRecord, RollbackManager
 from globalban.models.events import WindowsEvent
 from globalban.policy.gate import GateDecision, PolicyGate
 
@@ -52,13 +53,24 @@ class AutonomousPreventionResult:
 
 
 class ActionEnforcer:
-    def __init__(self, *, blocker: IPBlocker, gate: PolicyGate) -> None:
+    def __init__(
+        self,
+        *,
+        blocker: IPBlocker,
+        gate: PolicyGate,
+        rollback_manager: RollbackManager | None = None,
+    ) -> None:
         self._blocker = blocker
         self._gate = gate
+        self._rollback_manager = rollback_manager or RollbackManager(blocker=blocker)
 
     @property
     def dry_run(self) -> bool:
         return bool(getattr(self._blocker, "_dry_run", True))
+
+    @property
+    def rollback_manager(self) -> RollbackManager:
+        return self._rollback_manager
 
     def block_ip(
         self,
@@ -71,7 +83,13 @@ class ActionEnforcer:
         decision = self._gate.evaluate(address, risk_score=effective_score, approved=approved)
         if not decision.allowed:
             return EnforcementResult(decision, None)
-        return EnforcementResult(decision, self._blocker.block(address))
+        res = self._blocker.block(address)
+        self._rollback_manager.record(address, res)
+        return EnforcementResult(decision, res)
+
+    def rollback_ip(self, address: IPAddress, *, approved: bool = False) -> BlockResult:
+        """Rollback a previously recorded IP block rule after explicit operator approval."""
+        return self._rollback_manager.rollback(address, approved=approved)
 
     def auto_prevent(
         self,

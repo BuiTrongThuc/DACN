@@ -51,7 +51,7 @@ SYSTEM_PERSONA_PROMPT = (
     "- Nếu hệ thống đã tự động giải mã lệnh Base64 (trong trường decoded_base64_payloads), hãy phân tích chi tiết nội dung lệnh sau giải mã.\n"
     "- Nếu không chắc chắn hoặc thiếu dữ liệu, hãy nói rõ là không biết / thiếu dữ liệu (đừng bịa) và đề xuất cần lấy thêm log gì.\n"
     "- Trả lời tự nhiên, sâu sắc, đi thẳng vào câu hỏi của người dùng ở đoạn mở đầu, sau đó trình bày đúng 5 mục với nhãn y hệt: '• Mức độ: <SEVERITY> (<score>/100 điểm)', '• Giải thích:', '• Bằng chứng:', '• Kỹ thuật MITRE:', '• Bước tiếp theo:' (kèm cấu trúc Mức độ / Giải thích / Bằng chứng / Kỹ thuật MITRE / Bước tiếp theo).\n"
-    "- Không dùng ký tự markdown rườm rà như ** hoặc `."
+    "- Không liệt kê chuỗi kỹ thuật nội bộ như '[Bước 1: process_monitor] -> [Bước 2: ...]' trong câu trả lời và không dùng ký tự markdown rườm rà như ** hoặc `."
 )
 
 _BASE64_TOKEN_RE = re.compile(r"(?:-[eE](?:nc(?:odedcommand)?)?\s+|FromBase64String\(\s*['\"])([A-Za-z0-9+/]{12,}={0,2})")
@@ -507,13 +507,13 @@ def format_five_section_report(
     mitre: str,
     next_steps: str,
 ) -> str:
-    """Format the SOC response strictly according to the required 5-part structure."""
+    """Format the SOC response strictly according to the required 5-part structure with clean spacing and bulleted lines."""
     return (
-        f"• Mức độ: {severity}\n"
-        f"• Giải thích: {explanation}\n"
-        f"• Bằng chứng: {evidence}\n"
-        f"• Kỹ thuật MITRE: {mitre}\n"
-        f"• Bước tiếp theo: {next_steps}"
+        f"• Mức độ: {severity}\n\n"
+        f"• Giải thích:\n  {explanation}\n\n"
+        f"• Bằng chứng:\n  {evidence}\n\n"
+        f"• Kỹ thuật MITRE: {mitre}\n\n"
+        f"• Bước tiếp theo:\n  {next_steps}"
     )
 
 
@@ -927,6 +927,8 @@ class NaturalLanguageAgent:
             def _step(messages: list[dict[str, str]]) -> str | None:
                 if os.getenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK") == "1":
                     return None
+                if os.getenv("GLOBALBAN_ENABLE_LLM_REACT_STEPS") != "1":
+                    return None
                 body = json.dumps(
                     {
                         "model": target_model,
@@ -945,7 +947,7 @@ class NaturalLanguageAgent:
                     },
                     method="POST",
                 )
-                with urlopen(req, timeout=2.5) as resp:
+                with urlopen(req, timeout=1.5) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     return str(data["choices"][0]["message"]["content"])
 
@@ -1069,7 +1071,9 @@ class NaturalLanguageAgent:
 
         local_api_key = os.getenv("GLOBALBAN_AI_API_KEY") or "ollama-local"
         if intent != "unknown_out_of_scope" and os.getenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK") != "1":
-            for candidate_model in route.fallback_chain:
+            # Prioritize fast 3B model first if primary 7B times out on CPU so interactive chat always responds quickly
+            fast_candidates = list(dict.fromkeys([DEFAULT_SMALL_MODEL] + list(route.fallback_chain)))
+            for candidate_model in fast_candidates[:2]:
                 llm_answer = self._try_local_llm(
                     clean_query,
                     intent=intent,
@@ -1353,7 +1357,7 @@ class NaturalLanguageAgent:
             method="POST",
         )
         try:
-            with urlopen(request, timeout=3.5) as response:
+            with urlopen(request, timeout=2.5) as response:
                 if not use_stream:
                     result = json.loads(response.read().decode("utf-8"))
                     content = result["choices"][0]["message"]["content"]
@@ -1387,7 +1391,7 @@ class NaturalLanguageAgent:
         alerts: list[dict[str, Any]],
         events: list[dict[str, Any]],
     ) -> tuple[str, bool]:
-        """Extract EventRecordID, EventID, timestamp, and sanitized command details as factual evidence."""
+        """Extract EventRecordID, EventID, timestamp, and sanitized command details as clean multi-line factual evidence."""
         items: list[str] = []
         injection_detected = False
         for a in alerts[-3:]:
@@ -1396,13 +1400,17 @@ class NaturalLanguageAgent:
             host = a.get("host") or "unknown-host"
             user = a.get("username") or "unknown-user"
             eids = a.get("event_ids") or []
-            raw_reasons = "; ".join(str(r) for r in (a.get("reasons") or []))
+            clean_reasons = [
+                str(r) for r in (a.get("reasons") or [])
+                if not str(r).startswith("[ĐÃ TỰ ĐỘNG NGĂN CHẶN:")
+            ]
+            raw_reasons = "; ".join(clean_reasons) or "; ".join(str(r) for r in (a.get("reasons") or []))
             safe_reasons, inj = sanitize_untrusted_log_text(raw_reasons)
             injection_detected = injection_detected or inj
             items.append(
-                f"[EventRecordID={rec_id} | Thời gian={ts} | Host={host} | User={user} | EventID={eids}] {safe_reasons}"
+                f"▸ [Cảnh báo] EventRecordID={rec_id} | {ts} | Máy: {host} | User: {user} | EventID={eids}\n    ↳ Chi tiết: {safe_reasons}"
             )
-        for e in events[-5:]:
+        for e in events[-4:]:
             rec_id = e.get("event_record_id") or "N/A"
             ts = str(e.get("timestamp") or "N/A")[:19].replace("T", " ")
             host = e.get("host") or "unknown-host"
@@ -1411,11 +1419,11 @@ class NaturalLanguageAgent:
             safe_detail, inj = sanitize_untrusted_log_text(str(e.get("detail") or ""))
             injection_detected = injection_detected or inj
             items.append(
-                f"[EventRecordID={rec_id} | Thời gian={ts} | Host={host} | User={user} | EventID={eid}] {safe_detail[:350]}"
+                f"▸ [Sự kiện] EventRecordID={rec_id} | {ts} | Máy: {host} | User: {user} | EventID={eid}\n    ↳ Lệnh/Nội dung: {safe_detail[:220]}"
             )
         if not items:
             return "Chưa có bản ghi EventRecordID / timestamp bất thường nào trong nhật ký hiện tại.", False
-        return " ; ".join(items), injection_detected
+        return "\n  ".join(items), injection_detected
 
     def _synthesize_direct_answer(
         self,
@@ -1434,27 +1442,24 @@ class NaturalLanguageAgent:
         tool_outputs = self._run_agentic_investigation_tools(query, alerts, events, plan)
         decoded_list = tool_outputs.get("decoded_base64_payloads") or []
         auto_preventions = tool_outputs.get("autonomous_preventions") or []
-        react_note = ""
-        if react_steps:
-            chain_str = " -> ".join(f"[Bước {s.step}: {s.action}]" for s in react_steps)
-            react_note = f" (Vòng lặp ReAct đã tự chọn tool điều tra: {chain_str} -> Kết luận)."
         prevention_note = ""
         if auto_preventions:
-            prev_items = [
-                f"[{p['action_type'].upper()}: {p['target']} -> {' '.join(p.get('command', []))}]"
-                for p in auto_preventions[:3]
-            ]
-            prevention_note = f" (🛡️ AI Agent đã tự động ngăn chặn ngay lập tức: {'; '.join(prev_items)})."
+            seen_prev: list[str] = []
+            for p in auto_preventions:
+                line = f"• {p['action_type'].upper()}: {p['target']} (Lệnh: {' '.join(p.get('command', []))})"
+                if line not in seen_prev:
+                    seen_prev.append(line)
+            prevention_note = "\n  🛡️ Hành động AI Agent đã tự động ngăn chặn:\n    " + "\n    ".join(seen_prev[:3])
         decoded_note = ""
         if decoded_list:
-            dec_pairs = [f"[{d['encoded_snippet']} -> '{d['decoded_text']}']" for d in decoded_list[:3]]
-            decoded_note = f" (Công cụ De-obfuscation đã tự động giải mã Base64: {'; '.join(dec_pairs)})."
+            dec_pairs = [f"• {d['encoded_snippet']}  ➔  {d['decoded_text']}" for d in decoded_list[:3]]
+            decoded_note = "\n  🔓 Kết quả giải mã Base64 tự động:\n    " + "\n    ".join(dec_pairs)
         injection_note = (
-            " (Lưu ý bảo mật: Phát hiện chỉ thị điều khiển nhúng trong dữ liệu/log — hệ thống chỉ xử lý như dữ liệu thuần túy, tuyệt đối không thực thi chỉ thị đó)."
+            "\n  ⚠️ Lưu ý bảo mật: Phát hiện chỉ thị điều khiển nhúng trong dữ liệu/log — hệ thống chỉ xử lý như dữ liệu thuần túy, tuyệt đối không thực thi chỉ thị đó."
             if (query_injected or log_injected)
             else ""
         )
-        extra_notes = react_note + prevention_note + decoded_note + injection_note
+        extra_notes = prevention_note + decoded_note + injection_note
 
         critical_alerts = [
             a for a in alerts
@@ -1522,20 +1527,20 @@ class NaturalLanguageAgent:
                 ts = str(a.get("timestamp", ""))[:19].replace("T", " ")
                 p_acts = a.get("prevention_actions") or auto_preventions
                 act_desc = (
-                    "; ".join(f"[{p.get('action_type', '').upper()} -> {p.get('target', '')}]" for p in p_acts[:3] if isinstance(p, dict))
+                    ", ".join(f"{p.get('action_type', '').upper()} ({p.get('target', '')})" for p in p_acts[:2] if isinstance(p, dict))
                     if p_acts
-                    else "[Tự động cô lập phiên & chặn tiến trình]"
+                    else "Tự động cô lập phiên & chặn tiến trình"
                 )
                 loc_details.append(
-                    f"Vị trí: Máy={h}, Tài khoản={u}, Kênh EventID={eids} (EventRecordID={rec_id} lúc {ts}) => Đã chặn: {act_desc}"
+                    f"▸ Máy: {h} | Tài khoản: {u} | EventID={eids} (EventRecordID={rec_id} lúc {ts})\n    ↳ Đã chặn: {act_desc}"
                 )
             top_score = max((int(a.get("score", 0)) for a in alerts), default=80)
             top_sev = "CRITICAL" if top_score >= 90 else "HIGH"
             return format_five_section_report(
                 severity=f"{top_sev} ({top_score}/100 điểm — Đã tự động ngăn chặn {len(alerts)} sự cố)",
                 explanation=(
-                    "AI Agent hoạt động tự động đã phát hiện và lập tức ngăn chặn hành vi bất thường tại các vị trí sau: "
-                    + " | ".join(loc_details)
+                    "AI Agent đã phát hiện và tự động ngăn chặn hành vi bất thường tại các vị trí sau:\n  "
+                    + "\n  ".join(loc_details)
                     + extra_notes
                 ),
                 evidence=evidence_text,
@@ -1570,17 +1575,22 @@ class NaturalLanguageAgent:
             top_alert = critical_alerts[-1] if critical_alerts else alerts[-1]
             top_score = int(top_alert.get("score", 0))
             top_sev = str(top_alert.get("severity", "CRITICAL" if top_score >= 90 else "HIGH"))
+            host_name = top_alert.get("host") or "WINDOWS-HOST"
+            user_name = top_alert.get("username") or "unknown"
+            reasons_raw = ", ".join(str(r) for r in (top_alert.get("reasons") or []) if not str(r).startswith("[ĐÃ TỰ ĐỘNG NGĂN CHẶN:"))
+            reasons_safe, _ = sanitize_untrusted_log_text(reasons_raw)
+            user_desc = f" của tài khoản '{user_name}'" if user_name not in {"unknown", "-", ""} else ""
+            reason_desc = f": {reasons_safe}" if reasons_safe else ""
             return format_five_section_report(
                 severity=f"{top_sev} (Điểm rủi ro cao nhất: {top_score}/100 | Tổng: {len(alerts)} cảnh báo: {len(critical_alerts)} CRITICAL, {len(high_alerts)} HIGH)",
                 explanation=(
-                    f"Hệ thống phát hiện chuỗi hành vi bất thường lệch khỏi hồ sơ UEBA trên máy {top_alert.get('host')} "
-                    f"của tài khoản {top_alert.get('username')} và AI Agent đã tự động kích hoạt cơ chế ngăn chặn ngay lập tức."
+                    f"Phát hiện hành vi bất thường trên máy '{host_name}'{user_desc}{reason_desc}."
                     + extra_notes
                 ),
                 evidence=evidence_text,
                 mitre=", ".join(plan.mitre_attack) if plan.mitre_attack else "Chưa ánh xạ mã cố định (cần thêm log chi tiết).",
                 next_steps=(
-                    "AI Agent đã tự động thực thi ngăn chặn (action_enforcer) đối với hành vi bất thường này; "
+                    "AI Agent đã tự động thực thi ngăn chặn đối với hành vi bất thường này; "
                     "SOC Analyst có thể kiểm tra kết quả tại Nhật ký kiểm tra (Audit Log) hoặc thu hồi (Rollback) nếu cần."
                 ),
             )

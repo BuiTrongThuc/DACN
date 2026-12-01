@@ -81,3 +81,23 @@ def test_autonomous_agent_prevents_abnormal_behavior_immediately():
     assert len(run.prevention_actions) >= 3
     assert len(run.results) >= 3
     assert all(r.ok for r in run.results)
+
+
+def test_router_never_uses_unsafe_image_name_taskkill_without_pid():
+    """Verify that when ProcessId is missing, router does NOT emit 'taskkill /F /IM <exe>' (preventing Self-DoS)."""
+    event_without_pid = WindowsEvent(
+        datetime(2025, 1, 1, tzinfo=timezone.utc),
+        4104,
+        "Microsoft-Windows-PowerShell/Operational",
+        {
+            "SubjectUserName": "alice",
+            "CommandLine": "powershell.exe -EncodedCommand SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA",
+        },
+        host="WS-01",
+    )
+
+    actions = choose_prevention_actions((event_without_pid,), risk_score=85)
+    assert len(actions) >= 1
+    for act in actions:
+        assert "/IM" not in act.command
+    assert any(act.action_type == "containment_alert" for act in actions)
