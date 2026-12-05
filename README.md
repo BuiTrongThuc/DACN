@@ -27,14 +27,14 @@ redteam-toolkit/
 ├── attack_simulator/             # Trình mô phỏng & phân tích dữ liệu Windows Event Log
 ├── attack_globalban_studio.py    # Giao diện Studio phân tích nâng cao (Tkinter)
 ├── bridge_evaluate.py            # Cầu nối đối chuẩn tại thư mục gốc
-├── comparison_sigma_vs_ueba.md   # Bảng đối sánh kết quả: Luật Sigma tĩnh vs. UEBA GlobalBan
-├── comparison_sigma_vs_ueba.json # Dữ liệu đối sánh JSON định lượng chi tiết
+├── comparison_sigma_vs_ueba.md   # Báo cáo Sigma, UEBA và kết hợp trên cùng dữ liệu
+├── comparison_sigma_vs_ueba.json # Chỉ số, thời gian xử lý và kết quả theo từng ca
 └── src/globalban/                # Các module lõi phục vụ đánh giá hành vi
-    ├── ai_agent/                 # AI Agent suy luận và giải thích lệch chuẩn bằng tiếng Việt
+    ├── ai_agent/                 # Agent SOC ReAct chạy local bằng Ollama
     ├── baseline/                 # Per-(User, Host) Behavioral Profiler đa ngày
     ├── detector/                 # UEBA Anomaly Scorer (0–100) theo độ hiếm và chuỗi sự kiện
     ├── evaluation/               # Danh mục đối chứng 14 Sigma Rules
-    └── ingestion/                # Trình phân tích cấu trúc Windows Security & Sysmon EVTX
+    └── ingestion/                # Đọc Windows Security & Sysmon EVTX
 ```
 
 ---
@@ -75,13 +75,113 @@ redteam-toolkit/
 Khởi động giao diện điều khiển thực chiến:
 
 ```powershell
-python C:\redteam-harness\redteam_gui.py
+python .\redteam-harness\redteam_gui.py
 ```
+
+Ô **Target IP** mặc định là `192.168.52.136` theo IP Blue Team trong ảnh `ipconfig`; có thể đổi theo IP adapter lab thực tế. GUI và CLI chỉ chấp nhận `192.168.52.0/24` hoặc `127.0.0.1`.
 
 * **24 Nút kỹ thuật:** Kích hoạt riêng lẻ từng bài kiểm thử với trạng thái trực quan (🔵 Waiting, 🟡 Running, 🟢 Done, 🔴 Failed).
 * **Nút `[🚀 CHẠY TOÀN BỘ (24 BÀI)]`:** Tự động điều phối toàn bộ chiến dịch tuần tự với thời gian giãn cách Cooldown tùy chỉnh.
 * **Nút `[⏹ DỪNG]`:** Ngắt khẩn cấp ngay lập tức chiến dịch đang chạy, an toàn cho hệ thống lab.
 * **Bảng điều khiển tích hợp:** Nút kiểm tra toàn vẹn SHA-256 (`validate_handoff`), nạp đánh giá đối sánh Sigma vs. UEBA (`bridge_evaluate`), và mở nhanh thư mục lưu trữ `artifacts/`.
+
+---
+
+## 🛡️ Trợ lý SOC AI cục bộ và demo điều tra
+
+Trợ lý dùng **Ollama chạy trên máy local**, mặc định mô hình mở `qwen2.5:3b` với context 4096 để phù hợp cấu hình máy ít tài nguyên. Agent nhận cảnh báo rồi tự chọn tool, đọc kết quả, có thể gọi tool ở nhiều vòng và chỉ kết luận sau khi đã điều tra. Không có API Gemini/cloud trong luồng này; URL của model bị giới hạn ở `localhost`/loopback.
+
+### Cài và chạy
+
+```powershell
+ollama pull qwen2.5:3b
+$env:PYTHONPATH = "$PWD\src"
+$env:OLLAMA_MODEL = "qwen2.5:3b"
+python .\redteam-harness\soc_demo.py
+```
+
+Demo phát một Event 4688 fixture có lệnh PowerShell mã hóa đã che payload qua live monitor; khi monitor tạo cảnh báo, agent có thể chọn xem tiến trình, thu sự kiện Windows và tra IOC trong feed local. Toàn bộ fixture không chạy lệnh và không kết nối IP. Bản chạy trên máy thật dùng tool chỉ-đọc `tasklist`/Windows Event Log; threat intel chỉ tra feed cục bộ do nhóm cung cấp.
+
+Demo và báo cáo tự ghi cấu hình máy gồm hệ điều hành, CPU, số luồng, RAM và GPU NVIDIA nếu `nvidia-smi` có sẵn. Cần ghi lại thông tin này cùng tên model khi nộp kết quả; kết quả benchmark không phụ thuộc mô hình ngôn ngữ.
+
+## 📊 Đánh giá Sigma, UEBA và kết hợp
+
+Khi đã có EVTX và ground-truth trong `redteam-harness\artifacts`, chạy:
+
+```powershell
+python .\redteam-harness\bridge_evaluate.py
+```
+
+Báo cáo được sinh lại tại thư mục gốc và `redteam-harness`, so sánh Sigma, UEBA và kết hợp Sigma **OR** UEBA trên cùng các ca, gồm TP, FP, FN, F1 và thời gian xử lý phát hiện trung bình mỗi ca. Báo cáo cũng liệt kê ca UEBA bắt/Sigma bỏ sót và chiều ngược lại. Không có kết quả nào được ép dựa vào tên ca hoặc nhãn; nếu thiếu EVTX hoặc timestamp ground-truth lệch với log, pipeline dừng thay vì sinh số liệu giả. Báo cáo hiện để trạng thái chờ vì ca `baseline-01` không có event khớp khoảng thời gian đã gắn nhãn; cần đồng bộ lại dữ liệu trước khi nộp kết quả định lượng.
+
+### Giao ước phối hợp Blue/Red
+
+Red Team xuất case có `case_id`, `host`, `username`, `start_utc`/`end_utc`, nhãn `is_malicious`/`expected_detected` và `log_path`; Windows events được chuẩn hóa thành `event_id`, `timestamp`, `host`, `username`, `fields`. Blue Team có thể dùng cùng case/log để chấm phát hiện và benchmark. Với điều tra, trợ lý nhận một JSON object cảnh báo (khuyến nghị có `host`, `username`, `event_id`, `monitor_alerts`, `candidate_indicators`); `soc_assistant.py` là điểm vào local cho alert của monitor. Hai phía có thể thay detector riêng nhưng giữ chung case ID, event timestamps và labels để kết quả đối chiếu được.
+
+### Contract chuyển event Red → Blue
+
+Red gửi từng event tới Blue `POST /api/log` theo contract `globalban.windows-event.v1`: `case_id` tham chiếu đã băm, `event_key` chống trùng, `telemetry_mode` (`fixture`, `evtx` hoặc `live`), provider, event ID, timestamp UTC, host, user và fields. `case_id` truyền đi là `redcase-` cộng 16 ký tự đầu SHA-256 của ID gốc; đây chỉ là metadata tương quan, không phải cơ chế bảo mật và không được đưa vào detector/feature của agent. Mặc định sender dùng fixture Event 4688 đã redacted; `--case-id` đọc EVTX của case; `--lookback-minutes N` đọc log Windows Security và PowerShell cục bộ trong khoảng thời gian gần nhất. Mọi nguồn chỉ lọc theo thời gian, không dùng nhãn `expected_windows_event_ids` hoặc gửi tactic/expected result sang detector. Tối đa 100 event mỗi lượt; nếu vượt giới hạn, không đọc được log hoặc không có event trong cửa sổ, sender dừng trước khi gửi. Log được giữ đúng host/source Red, không giả làm log thu trên Blue.
+
+Blue receiver cần đưa event được chấp nhận vào cùng detector/correlator của Blue, sau đó ReAct SOC agent tìm thêm event/progress/IOC bằng tool chỉ đọc và đưa ra kết luận/khuyến nghị. Không chỉ append event vào dashboard JSONL rồi tuyên bố đã phát hiện. Hành động khắc phục phải qua policy gate của Blue: dry-run trước, analyst phê duyệt và TTL/rollback; không tự động thực thi từ dữ liệu nhận.
+
+Body một event mẫu; `event_key` là SHA-256 của JSON compact/canonical hóa theo `schema`, `case_id`, `telemetry_mode` và `event`:
+
+```json
+{
+  "schema": "globalban.windows-event.v1",
+  "case_id": "redcase-<sha256-prefix>",
+  "event_key": "<sha256>",
+  "telemetry_mode": "fixture",
+  "source": "redteam-harness",
+  "event": {
+    "provider": "Microsoft-Windows-Security-Auditing",
+    "event_id": 4688,
+    "timestamp": "<ISO-8601 UTC>",
+    "host": "WIN-LAB-DEMO",
+    "username": "demo-user",
+    "fields": {
+      "NewProcessName": "powershell.exe",
+      "CommandLine": "powershell.exe -EncodedCommand [REDACTED-DEMO-PAYLOAD]"
+    }
+  }
+}
+```
+
+Receiver trả JSON xác nhận `{"accepted":true,"event_key":"<sha256>","alerts":[...]}`; `event_key` phải khớp request. Blue tự quyết định nội dung `alerts` sau khi chạy detector. Receiver phải coi `fields` là dữ liệu không tin cậy, không thực thi chúng, chống trùng theo `Idempotency-Key` và chỉ ghi alert do monitor tạo vào dashboard.
+
+**Điều kiện bảo mật trước khi gửi:** receiver Blue phải bật HTTPS với chứng thư được Red tin cậy và có IP SAN phù hợp `192.168.52.136`, yêu cầu bearer token tối thiểu 32 ký tự và kiểm tra schema/giới hạn request. Firewall đã được giới hạn cho Red `192.168.52.134` tới Blue `192.168.52.136:8500`; TCP reachability đã kiểm tra thành công, nhưng HTTPS route, token, receiver ACK và alert Blue chưa được xác nhận. Sender từ chối HTTP tới IP Blue và chỉ báo event đã nhận khi response JSON có `accepted: true`, đúng `event_key` và danh sách `alerts`. Source receiver Blue chưa có trong checkout Red; chưa gửi telemetry.
+
+Xem payload mà không gửi request:
+
+```powershell
+python .\redteam-harness\send_demo_events.py --dry-run
+```
+
+Xem các event thật của một case đã chạy, không gửi request:
+
+```powershell
+python .\redteam-harness\send_demo_events.py --case-id atomic-T1059-001 --dry-run
+```
+
+Preview log Windows gần nhất 15 phút; không phát request mạng:
+
+```powershell
+python .\redteam-harness\send_demo_events.py --lookback-minutes 15 --dry-run
+```
+
+Script wrapper `.\tools\forward_logs_to_blueteam.ps1` cũng preview mặc định. Sau khi Blue xác nhận HTTPS receiver, chứng thư, token và contract, gửi có chủ đích bằng `--send`:
+
+```powershell
+$env:GLOBALBAN_INGEST_URL = "https://192.168.52.136:8500/api/log"
+$env:GLOBALBAN_INGEST_TOKEN = "TOKEN_LAB_DO_BLUE_CAP"
+python .\redteam-harness\send_demo_events.py --lookback-minutes 15 --send
+```
+
+Nếu Blue dùng CA nội bộ chưa có trong trust store của Red, truyền CA đã được Blue cung cấp bằng `--ca-cert C:\duong-dan\blue-ca.pem`; chứng thư cần IP SAN phù hợp và không tắt xác minh TLS. Test hiện tại chỉ chạy HTTP loopback trong máy kiểm thử. Chỉ xác nhận phối hợp thành công sau khi Blue receiver chấp nhận event, detector tạo alert và dashboard thực tế hiện alert.
+
+## ⚠️ Giới hạn kiểm chứng khi trình bày
+
+Hai nhóm phát triển song hành, không đồng nghĩa mọi thành phần đã tích hợp hoặc kiểm chứng production. Theo trạng thái Blue Team được nhóm cung cấp, benchmark hiện có 11 ca tổng hợp; ReAct fallback xác định không đo inference LLM; bài test firewall dùng mock và chưa chứng minh hoạt động trên Windows Firewall thật. Demo Ollama trong nhánh này gọi model local khi được chạy, nhưng latency/chất lượng inference chưa nằm trong chỉ số benchmark phát hiện. Chỉ mô tả các tính năng đã triển khai và nêu rõ các giới hạn trên.
 
 ---
 

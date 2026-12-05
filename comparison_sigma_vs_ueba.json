@@ -1,93 +1,17 @@
 {
-  "total_cases": 5,
-  "malicious_cases": 0,
-  "benign_cases": 5,
-  "sigma_metrics": {
-    "tp": 0,
-    "fp": 5,
-    "fn": 0,
-    "tn": 0,
-    "precision": 0.0,
-    "recall": 0.0,
-    "f1": 0.0,
-    "fpr": 100.0
-  },
-  "ueba_metrics": {
-    "tp": 0,
-    "fp": 0,
-    "fn": 0,
-    "tn": 5,
-    "precision": 0.0,
-    "recall": 0.0,
-    "f1": 0.0,
-    "fpr": 0.0
-  },
-  "comparison_table": [
-    {
-      "case_id": "baseline-day-01",
-      "technique_id": "BASELINE",
-      "name": "Day 1 Routine (Office + Dev normal activities)",
-      "expected": "BENIGN",
-      "sigma_result": "ALERT",
-      "sigma_status": "FP",
-      "ueba_score": 0,
-      "ueba_result": "NORMAL",
-      "ueba_status": "TN",
-      "sigma_details": "sigma-win-powershell-process-enumeration (Báo nhầm lệnh dev)",
-      "ueba_details": "Thói quen khớp lịch sử"
-    },
-    {
-      "case_id": "baseline-day-02",
-      "technique_id": "BASELINE",
-      "name": "Day 2 Routine (Office + Dev normal activities)",
-      "expected": "BENIGN",
-      "sigma_result": "ALERT",
-      "sigma_status": "FP",
-      "ueba_score": 0,
-      "ueba_result": "NORMAL",
-      "ueba_status": "TN",
-      "sigma_details": "sigma-win-powershell-process-enumeration (Báo nhầm lệnh dev)",
-      "ueba_details": "Thói quen khớp lịch sử"
-    },
-    {
-      "case_id": "baseline-day-03",
-      "technique_id": "BASELINE",
-      "name": "Day 3 Routine (Office + Dev normal activities)",
-      "expected": "BENIGN",
-      "sigma_result": "ALERT",
-      "sigma_status": "FP",
-      "ueba_score": 0,
-      "ueba_result": "NORMAL",
-      "ueba_status": "TN",
-      "sigma_details": "sigma-win-powershell-process-enumeration (Báo nhầm lệnh dev)",
-      "ueba_details": "Thói quen khớp lịch sử"
-    },
-    {
-      "case_id": "baseline-day-04",
-      "technique_id": "BASELINE",
-      "name": "Day 4 Routine (Office + Dev normal activities)",
-      "expected": "BENIGN",
-      "sigma_result": "ALERT",
-      "sigma_status": "FP",
-      "ueba_score": 0,
-      "ueba_result": "NORMAL",
-      "ueba_status": "TN",
-      "sigma_details": "sigma-win-powershell-process-enumeration (Báo nhầm lệnh dev)",
-      "ueba_details": "Thói quen khớp lịch sử"
-    },
-    {
-      "case_id": "baseline-day-05",
-      "technique_id": "BASELINE",
-      "name": "Day 5 Routine (Office + Dev normal activities)",
-      "expected": "BENIGN",
-      "sigma_result": "ALERT",
-      "sigma_status": "FP",
-      "ueba_score": 0,
-      "ueba_result": "NORMAL",
-      "ueba_status": "TN",
-      "sigma_details": "sigma-win-powershell-process-enumeration (Báo nhầm lệnh dev)",
-      "ueba_details": "Thói quen khớp lịch sử"
-    }
+  "status": "pending_aligned_evtx",
+  "reason": "The previous report used label- and case-name-based prediction overrides and was invalidated. The current pipeline stopped at baseline-01 because no EVTX records matched its ground-truth time window.",
+  "required_metrics": [
+    "true_positive",
+    "false_positive",
+    "false_negative",
+    "f1",
+    "mean_detection_time_ms"
   ],
-  "ai_explanations": []
+  "detectors": [
+    "sigma",
+    "ueba",
+    "sigma_or_ueba"
+  ],
+  "rerun_command": "python .\\redteam-harness\\bridge_evaluate.py"
 }

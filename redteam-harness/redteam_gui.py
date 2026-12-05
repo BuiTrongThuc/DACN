@@ -26,13 +26,9 @@ HARNESS_DIR = Path(__file__).parent
 sys.path.insert(0, str(HARNESS_DIR))
 
 # Thêm đường dẫn src để load mô-đun phân tích
-for _extra in [
-    HARNESS_DIR / "src",
-    Path(r"C:\attack-globalban\src"),
-    Path(r"C:\DACN\src"),
-]:
-    if _extra.exists() and str(_extra) not in sys.path:
-        sys.path.insert(0, str(_extra))
+SOURCE_DIR = HARNESS_DIR.parent / "src"
+if SOURCE_DIR.exists() and str(SOURCE_DIR) not in sys.path:
+    sys.path.insert(0, str(SOURCE_DIR))
 
 from PySide6.QtCore import (
     QObject,
@@ -486,9 +482,9 @@ class RedTeamStudio(QMainWindow):
         # Target IP
         lbl_ip = QLabel("🎯 Target IP:")
         lbl_ip.setStyleSheet("font-weight: bold; color: #94A3B8; background: transparent;")
-        self.inp_ip = QLineEdit("192.168.17.1")
+        self.inp_ip = QLineEdit("192.168.52.136")
         self.inp_ip.setFixedWidth(145)
-        self.inp_ip.setToolTip("IP máy Blue Team — chỉ cho phép dải mạng 192.168.52.*")
+        self.inp_ip.setToolTip("IP máy Blue Team — chỉ cho phép 192.168.52.0/24 hoặc 127.0.0.1")
 
         # Cooldown
         lbl_cd = QLabel("⏱ Cooldown (s):")
@@ -821,8 +817,10 @@ class RedTeamStudio(QMainWindow):
             self._log("[!] Phải tích ô [✓ ĐÃ ĐƯỢC PHÊ DUYỆT] trước khi thực thi!")
             return False
         ip = self._get_target_ip()
-        if not (ip.startswith("192.168.") or ip == "127.0.0.1"):
-            self._log(f"[!] IP không hợp lệ: {ip} — Chỉ cho phép dải mạng lab 192.168.*")
+        if not self._import_ok or not self.rc.is_allowed_target_ip(ip):
+            self._log(
+                f"[!] IP không hợp lệ: {ip} — Chỉ cho phép 192.168.52.0/24 hoặc 127.0.0.1"
+            )
             return False
         return True
 
@@ -969,21 +967,15 @@ class RedTeamStudio(QMainWindow):
     @Slot()
     def _on_evaluate(self):
         env = os.environ.copy()
-        extra_paths = [
-            str(HARNESS_DIR / "src"),
-            r"C:\attack-globalban\src",
-            r"C:\DACN\src",
-        ]
+        extra_paths = [str(SOURCE_DIR)]
         curr_pp = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = os.pathsep.join(extra_paths + ([curr_pp] if curr_pp else []))
 
         script_harness = HARNESS_DIR / "bridge_evaluate.py"
-        script_dacn    = Path(r"C:\DACN\bridge_evaluate.py")
-        script = str(script_harness) if script_harness.exists() else str(script_dacn)
 
         worker = SubprocessWorker(
             "bridge_evaluate",
-            [sys.executable, script],
+            [sys.executable, str(script_harness)],
             env=env,
         )
         self.btn_run_all.setEnabled(False)

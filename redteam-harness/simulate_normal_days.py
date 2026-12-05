@@ -24,7 +24,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-ROOT_DIR = Path(r"C:\redteam-harness\artifacts")
+ROOT_DIR = Path(__file__).resolve().parent / "artifacts"
 CHANNELS = {
     "Security": "Security.evtx",
     "Microsoft-Windows-PowerShell/Operational": "PowerShell.evtx",

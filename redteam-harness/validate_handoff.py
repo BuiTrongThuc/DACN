@@ -15,7 +15,7 @@ import json
 import sys
 from pathlib import Path
 
-ROOT_DIR = Path(r"C:\redteam-harness\artifacts")
+ROOT_DIR = Path(__file__).resolve().parent / "artifacts"
 
 
 def sha256_file(path: Path) -> str:
