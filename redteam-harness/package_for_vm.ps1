@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     package_for_vm.ps1 - Tự động đóng gói thư mục C:\redteam-harness thành file ZIP cho máy ảo VMware.
 #>
@@ -23,6 +23,7 @@ Copy-Item "$sourceDir\run_campaign.py" "$tempStage\" -Force
 Copy-Item "$sourceDir\simulate_normal_days.py" "$tempStage\" -Force
 Copy-Item "$sourceDir\validate_handoff.py" "$tempStage\" -Force
 Copy-Item "$sourceDir\bridge_evaluate.py" "$tempStage\" -Force
+if (Test-Path "$sourceDir\red_forwarder.py") { Copy-Item "$sourceDir\red_forwarder.py" "$tempStage\" -Force }
 
 # Nén thư mục stage thành file ZIP
 Compress-Archive -Path "$tempStage\*" -DestinationPath $zipFile -Force
