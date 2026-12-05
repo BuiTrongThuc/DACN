@@ -27,8 +27,8 @@ class GlobalBanApp:
         self._status_detail: str | None = None
         self._text_vars: dict[str, tk.StringVar] = {}
         self._root.title(self._translate("window_title"))
-        self._root.geometry("1280x840")
-        self._root.minsize(1040, 760)
+        self._root.geometry("1440x830")
+        self._root.minsize(1120, 760)
         self._process: subprocess.Popen[str] | None = None
         self._proxy_process: subprocess.Popen[str] | None = None
         self._proxy_output_queue: queue.Queue[str] = queue.Queue()
@@ -596,12 +596,12 @@ class GlobalBanApp:
         self._nav_item(sidebar, "04", "proxy", command=self._open_proxy_panel)
         spacer = tk.Frame(sidebar, bg=palette["sidebar"])
         spacer.pack(fill="both", expand=True)
-        status_box = tk.Frame(sidebar, bg="#10251f", padx=12, pady=12, highlightthickness=1, highlightbackground="#1d493a")
+        status_box = tk.Frame(sidebar, bg="#10251f", padx=8, pady=10, highlightthickness=1, highlightbackground="#1d493a")
         status_box.pack(fill="x")
-        self._status_dot = tk.Label(status_box, text="●", fg=palette["green"], bg="#10251f", font=("Segoe UI", 12))
+        self._status_dot = tk.Label(status_box, text="●", fg=palette["green"], bg="#10251f", font=("Segoe UI", 10))
         self._status_dot.pack(side="left")
         self._system_ready_var = tk.StringVar(value=self._translate("system_ready"))
-        tk.Label(status_box, textvariable=self._system_ready_var, fg=palette["green"], bg="#10251f", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(7, 0))
+        tk.Label(status_box, textvariable=self._system_ready_var, fg=palette["green"], bg="#10251f", font=("Segoe UI", 7, "bold")).pack(side="left", padx=(6, 0))
 
         content = tk.Frame(self._root, bg=palette["bg"], padx=32, pady=22)
         content.pack(side="left", fill="both", expand=True)
@@ -1018,43 +1018,45 @@ class GlobalBanApp:
         window = self._new_page("audit")
         self._audit_window = window
 
-        header = tk.Frame(window, bg=palette["bg"], padx=24, pady=20)
+        header = tk.Frame(window, bg=palette["bg"], padx=24, pady=12)
         header.pack(fill="x")
-        tk.Label(header, text="Nhật ký kiểm tra", fg=palette["text"], bg=palette["bg"], font=("Bahnschrift", 22, "bold")).pack(side="left")
-        tk.Button(header, text="Làm mới", command=self._refresh_audit_view, bg=palette["cyan"], fg="#071417", relief="flat", padx=14, pady=6).pack(side="right")
+        tk.Label(header, text="Nhật ký kiểm tra & Rollback", fg=palette["text"], bg=palette["bg"], font=("Bahnschrift", 21, "bold")).pack(anchor="w")
+        actions_bar = tk.Frame(header, bg=palette["bg"])
+        actions_bar.pack(fill="x", pady=(8, 0))
         tk.Button(
-            header,
-            text="🔒  Kiểm tra Chuỗi Hash (SHA-256)",
-            command=self._verify_audit_hash_chain_dialog,
-            bg=palette["green"],
-            fg="#071417",
-            relief="flat",
-            padx=14,
-            pady=6,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side="right", padx=(0, 8))
-        tk.Button(
-            header,
-            text="↩  Phê duyệt Hoàn tác (Rollback)",
-            command=self._approve_rollback_selected,
-            bg=palette["amber"],
-            fg="#071417",
-            relief="flat",
-            padx=14,
-            pady=6,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side="right", padx=(0, 8))
-        tk.Button(
-            header,
+            actions_bar,
             text="🛡️  Phê duyệt Chặn IP (Dry-Run=False / Test E2E)",
             command=self._approve_block_ip_dialog,
             bg=palette["red"],
             fg="white",
             relief="flat",
-            padx=14,
+            padx=12,
             pady=6,
             font=("Segoe UI", 9, "bold"),
-        ).pack(side="right", padx=(0, 8))
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(
+            actions_bar,
+            text="↩  Phê duyệt Hoàn tác (Rollback)",
+            command=self._approve_rollback_selected,
+            bg=palette["amber"],
+            fg="#071417",
+            relief="flat",
+            padx=12,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(
+            actions_bar,
+            text="🔒  Kiểm tra Chuỗi Hash (SHA-256)",
+            command=self._verify_audit_hash_chain_dialog,
+            bg=palette["green"],
+            fg="#071417",
+            relief="flat",
+            padx=12,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left", padx=(0, 8))
+        tk.Button(actions_bar, text="Làm mới", command=self._refresh_audit_view, bg=palette["cyan"], fg="#071417", relief="flat", padx=12, pady=6, font=("Segoe UI", 9, "bold")).pack(side="right")
 
         body = tk.Frame(window, bg=palette["panel"], padx=16, pady=14, highlightthickness=1, highlightbackground=palette["line"])
         body.pack(fill="both", expand=True, padx=24, pady=(0, 24))
@@ -1659,26 +1661,26 @@ class GlobalBanApp:
         self._live_window = window
         # Header
         header = tk.Frame(window, bg=palette["bg"])
-        header.pack(fill="x", pady=(0, 16))
-        left = tk.Frame(header, bg=palette["bg"])
-        left.pack(side="left")
-        tk.Label(left, text="🔴  LIVE RED TEAM & AI AUTO-PREVENTION", fg=palette["red"],
-                 bg=palette["bg"], font=("Bahnschrift", 22, "bold")).pack(anchor="w")
-        tk.Label(left, text="AI Agent tự động phát hiện hành vi bất thường, tự động ngăn chặn tức thì và hiển thị vị trí (Host / User / EventID / Tiến trình)",
-                 fg=palette["muted"], bg=palette["bg"], font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 0))
-        btn_frame = tk.Frame(header, bg=palette["bg"])
+        header.pack(fill="x", pady=(0, 12))
+        top_hdr = tk.Frame(header, bg=palette["bg"])
+        top_hdr.pack(fill="x")
+        tk.Label(top_hdr, text="🔴  LIVE RED TEAM & AI AUTO-PREVENTION", fg=palette["red"],
+                 bg=palette["bg"], font=("Bahnschrift", 20, "bold")).pack(side="left")
+        btn_frame = tk.Frame(top_hdr, bg=palette["bg"])
         btn_frame.pack(side="right", anchor="n")
         self._live_monitor_status = tk.StringVar(value="Chưa chạy")
         tk.Label(btn_frame, textvariable=self._live_monitor_status,
-                 fg=palette["amber"], bg=palette["bg"], font=("Consolas", 8, "bold")).pack(side="left", padx=(0, 10))
+                 fg=palette["amber"], bg=palette["bg"], font=("Consolas", 8, "bold")).pack(side="left", padx=(0, 8))
         tk.Button(btn_frame, text="▶  Khởi động Live Monitor",
                   command=self._start_live_monitor,
                   bg=palette["red"], fg="white", relief="flat",
-                  padx=14, pady=6, font=("Segoe UI", 9, "bold")).pack(side="left")
+                  padx=12, pady=5, font=("Segoe UI", 9, "bold")).pack(side="left")
         tk.Button(btn_frame, text="↺  Làm mới",
                   command=self._refresh_live_view,
                   bg=palette["panel_alt"], fg=palette["text"], relief="flat",
-                  padx=10, pady=6).pack(side="left", padx=(8, 0))
+                  padx=10, pady=5).pack(side="left", padx=(6, 0))
+        tk.Label(header, text="AI Agent tự động phát hiện hành vi bất thường, tự động ngăn chặn tức thì và hiển thị vị trí (Host / User / EventID / Tiến trình)",
+                 fg=palette["muted"], bg=palette["bg"], font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 0))
         # Cards thống kê
         cards_frame = tk.Frame(window, bg=palette["bg"])
         cards_frame.pack(fill="x", pady=(0, 14))
