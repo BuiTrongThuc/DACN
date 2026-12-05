@@ -20,9 +20,16 @@ import json
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from globalban.agent.router import PreventionAction, ToolPlan, choose_prevention_actions, choose_tools
+from globalban.agent.skills import (
+    SkillRegistry,
+    build_skill_registry,
+    render_skill_prompt_section,
+    select_relevant_skills,
+)
 from globalban.agent.tools import (
     TOOL_SPECS,
     ToolRegistry,
@@ -62,6 +69,8 @@ class ReActDetectionVerdict:
     consensus_votes: tuple[dict[str, Any], ...] = ()
     consensus_agreement: float = 1.0
     fallback_used: bool = False
+    skills_used: tuple[str, ...] = ()
+    skill_findings: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,9 +176,11 @@ class AgentRuntime:
         self,
         registry: ToolRegistry | None = None,
         audit_logger: AuditLogger | None = None,
+        skill_registry: SkillRegistry | None = None,
     ) -> None:
         self._registry = registry or empty_registry()
         self._audit_logger = audit_logger
+        self._skill_registry = skill_registry
 
     def run(
         self,
@@ -201,9 +212,12 @@ class AgentRuntime:
         alerts: Iterable[Mapping[str, Any]] = (),
         raw_events: Iterable[Mapping[str, Any]] = (),
         baseline_summary: Mapping[str, Any] | None = None,
+        baseline_events: Iterable[Any] = (),
         entity_profiler: Any = None,
         knowledge: Any = None,
         threat_intel_client: Any = None,
+        skill_registry: SkillRegistry | None = None,
+        soc_exception_path: str | Path = "globalban-soc-exceptions.jsonl",
         llm_step_fn: Callable[[list[dict[str, str]]], str | None] | None = None,
         fallback_llm_step_fns: Iterable[tuple[str, Callable[[list[dict[str, str]]], str | None]]] = (),
         judge_models: tuple[str, ...] = ("qwen2.5:7b-instruct", "deepseek-r1:7b", "qwen2.5-coder:3b-instruct"),
@@ -212,7 +226,7 @@ class AgentRuntime:
         risk_score: int = 0,
     ) -> AgentRun:
         """Execute a genuine ReAct (Thought -> Action -> Observation) loop incorporating all 4 ReAct-as-Detector strategies,
-        Auto-Fallback Chain (Method 2), and Multi-Model Consensus Judge (Method 1).
+        7 specialized Cybersecurity Skills (progressive disclosure), Auto-Fallback Chain (Method 2), and Multi-Model Consensus Judge (Method 1).
         """
         raw_items = list(events)
         win_events = tuple(ev for ev in raw_items if isinstance(ev, WindowsEvent))
@@ -220,6 +234,7 @@ class AgentRuntime:
         raw_event_list = [dict(e) for e in raw_events] + [
             dict(ev) for ev in raw_items if isinstance(ev, Mapping)
         ]
+        all_context_events = list(win_events) + raw_event_list
 
         active_registry = self._registry
         probe = active_registry.invoke("process_monitor", {})
@@ -234,6 +249,20 @@ class AgentRuntime:
                 threat_intel_client=threat_intel_client,
             )
 
+        active_skill_registry = skill_registry or self._skill_registry or build_skill_registry(
+            events=all_context_events,
+            baseline_events=baseline_events,
+            soc_exception_path=soc_exception_path,
+            audit_logger=self._audit_logger,
+        )
+        relevant_skills = select_relevant_skills(all_context_events, query=query)
+        skill_prompt_section = render_skill_prompt_section(relevant_skills)
+        effective_system_prompt = (
+            f"{REACT_SYSTEM_PROMPT}\n\nSpecialized Cybersecurity Skills available for this incident:\n{skill_prompt_section}"
+            if skill_prompt_section
+            else REACT_SYSTEM_PROMPT
+        )
+
         initial_score = risk_score or max((int(a.get("score", 0)) for a in alert_list), default=0)
         steps: list[ReActStep] = []
         tool_results: list[ToolResult] = []
@@ -244,7 +273,7 @@ class AgentRuntime:
         llm_available = llm_step_fn is not None or bool(fallback_fn_list)
 
         messages: list[dict[str, str]] = [
-            {"role": "system", "content": REACT_SYSTEM_PROMPT},
+            {"role": "system", "content": effective_system_prompt},
             {
                 "role": "user",
                 "content": json.dumps(
@@ -318,7 +347,16 @@ class AgentRuntime:
                 )
                 break
 
-            result = active_registry.invoke(action, action_input, approved=False)
+            if active_skill_registry.has_skill(action):
+                skill_res = active_skill_registry.invoke(action, action_input)
+                result = ToolResult(
+                    tool=skill_res.skill,
+                    ok=skill_res.ok,
+                    output=skill_res.output,
+                    error=skill_res.error,
+                )
+            else:
+                result = active_registry.invoke(action, action_input, approved=False)
             tool_results.append(result)
             if action not in chosen_tools:
                 chosen_tools.append(action)
@@ -368,6 +406,8 @@ class AgentRuntime:
             judge_models=judge_models,
             judge_vote_fns=judge_vote_fns,
             fallback_used=fallback_used,
+            skill_registry=active_skill_registry,
+            relevant_skills=relevant_skills,
         )
         if not final_conclusion and steps:
             judge_label = ", ".join(verdict.judge_models)
@@ -381,6 +421,7 @@ class AgentRuntime:
         base_plan = choose_tools(win_events, risk_score=verdict.final_score)
         merged_tools = tuple(dict.fromkeys(chosen_tools + list(base_plan.tools)))
         merged_mitre = tuple(dict.fromkeys(list(verdict.mitre_techniques) + list(base_plan.mitre_attack)))
+        merged_skills = tuple(dict.fromkeys(list(verdict.skills_used) + list(relevant_skills) + list(base_plan.skills)))
         dynamic_plan = ToolPlan(
             attack_hypotheses=base_plan.attack_hypotheses,
             tools=merged_tools,
@@ -388,6 +429,7 @@ class AgentRuntime:
             requires_approval=base_plan.requires_approval,
             reasons=base_plan.reasons + (verdict.rationale,),
             behavioral_indicators=base_plan.behavioral_indicators,
+            skills=merged_skills,
         )
         return AgentRun(
             plan=dynamic_plan,
@@ -536,9 +578,11 @@ class AgentRuntime:
         judge_models: tuple[str, ...] = ("qwen2.5:7b-instruct", "deepseek-r1:7b", "qwen2.5-coder:3b-instruct"),
         judge_vote_fns: Mapping[str, Callable[[dict[str, Any]], dict[str, Any] | str | None]] | None = None,
         fallback_used: bool = False,
+        skill_registry: SkillRegistry | None = None,
+        relevant_skills: tuple[str, ...] = (),
     ) -> ReActDetectionVerdict:
-        """Combine observations from the 4 ReAct-as-Detector steps with Multi-Model Consensus Judge (Method 1)
-        into an actionable detection verdict.
+        """Combine observations from the 4 ReAct-as-Detector steps, 7 Specialized Cybersecurity Skills,
+        and Multi-Model Consensus Judge (Method 1) into an actionable detection verdict.
         """
         obs_map: dict[str, dict[str, Any]] = {
             s.action: s.observation for s in steps if isinstance(s.observation, dict)
@@ -552,6 +596,27 @@ class AgentRuntime:
         active_patterns: list[str] = []
         mitre_list: list[str] = []
         rationale_parts: list[str] = []
+        skills_used: list[str] = []
+        skill_findings: list[dict[str, Any]] = []
+
+        # Collect any skills already invoked explicitly during ReAct steps
+        for step in steps:
+            if isinstance(step.observation, dict) and step.observation.get("skill"):
+                s_name = str(step.observation["skill"])
+                if s_name not in skills_used:
+                    skills_used.append(s_name)
+                skill_findings.append(step.observation)
+
+        # Evaluate relevant deterministic investigative skills not yet run in ReAct steps
+        if skill_registry is not None:
+            for s_name in relevant_skills:
+                if s_name in skills_used or s_name in {"soc_feedback_learner", "dfir_timeline_exporter"}:
+                    continue
+                if skill_registry.has_skill(s_name):
+                    s_res = skill_registry.invoke(s_name, {})
+                    if s_res.ok:
+                        skills_used.append(s_name)
+                        skill_findings.append(s_res.output)
 
         lolbins = proc_obs.get("lolbin_indicators") or []
         decoded_b64 = proc_obs.get("decoded_base64_payloads") or []
@@ -635,6 +700,58 @@ class AgentRuntime:
 
         if verdict_type == "CONFIRMED_ANOMALY" and "cross_channel_correlation" in active_patterns:
             verdict_type = "CROSS_CHANNEL_CORRELATED"
+
+        # ── Integrate Specialized Cybersecurity Skills (Skills 2, 3, 4, 5 & Skill 6 SOC Feedback) ──
+        max_skill_boost = 0
+        for sf in skill_findings:
+            s_name = str(sf.get("skill") or "")
+            s_boost = int(sf.get("risk_boost", 0) or 0)
+            for m_id in sf.get("mitre_techniques") or ():
+                if m_id:
+                    mitre_list.append(str(m_id))
+            if s_boost > 0:
+                max_skill_boost = max(max_skill_boost, s_boost)
+                active_patterns.append(f"skill:{s_name}")
+                if s_name == "script_deobfuscator":
+                    rationale_parts.append(
+                        f"Skill giải mã đa tầng (script_deobfuscator) bóc tách {sf.get('max_layers_unwrapped', 1)} lớp làm rối ({', '.join(sf.get('semantic_intents', [])[:3]) or 'obfuscated'})"
+                    )
+                elif s_name == "process_lineage_forensics":
+                    rationale_parts.append(
+                        f"Skill phả hệ tiến trình (process_lineage_forensics) phát hiện {sf.get('anomalies_count', 0)} dấu hiệu giả mạo/chuỗi cha-con bất thường"
+                    )
+                elif s_name == "network_c2_analyzer":
+                    rationale_parts.append(
+                        "Skill phân tích mạng (network_c2_analyzer) phát hiện dấu hiệu C2 Beaconing / DNS Tunneling / IOC độc hại"
+                    )
+                elif s_name == "ad_lateral_hunter":
+                    rationale_parts.append(
+                        f"Skill săn AD/Lateral (ad_lateral_hunter) phát hiện {sf.get('findings_count', 0)} chỉ báo LSASS/Kerberos/Lateral/WMI/IFEO"
+                    )
+
+        if max_skill_boost > 0:
+            promoted_floor = 88 if max_skill_boost >= 35 else (82 if max_skill_boost >= 25 else 70)
+            final_score = min(100, max(final_score, initial_score + max_skill_boost, promoted_floor))
+            if verdict_type in {"CONFIRMED_BENIGN", "FALSE_POSITIVE_SUPPRESSED"}:
+                verdict_type = "SKILL_DETECTED_ANOMALY"
+
+        # Skill 6: Check Human-in-the-Loop SOC-approved TTL-scoped exceptions (respecting critical invariants)
+        if skill_registry is not None and skill_registry.has_skill("soc_feedback_learner"):
+            soc_res = skill_registry.invoke(
+                "soc_feedback_learner",
+                {
+                    "mitre_techniques": tuple(dict.fromkeys(mitre_list)),
+                    "has_critical_sigma": has_high_sigma,
+                },
+            )
+            if soc_res.ok and soc_res.output.get("suppressed"):
+                if "soc_feedback_learner" not in skills_used:
+                    skills_used.append("soc_feedback_learner")
+                skill_findings.append(soc_res.output)
+                active_patterns.append("skill:soc_feedback_learner_suppressed")
+                final_score = min(final_score, 15)
+                verdict_type = "SOC_EXCEPTION_SUPPRESSED"
+                rationale_parts.append(str(soc_res.output.get("reason") or "Khớp ngoại lệ đã được SOC phê duyệt"))
 
         # ── Method 1: Multi-Model Consensus Judge (Hội đồng 3 Giám khảo đã cài đặt trên máy) ──
         active_judges = tuple(dict.fromkeys(judge_models)) or (
@@ -784,6 +901,8 @@ class AgentRuntime:
             consensus_votes=tuple(votes),
             consensus_agreement=agreement,
             fallback_used=fallback_used,
+            skills_used=tuple(dict.fromkeys(skills_used)),
+            skill_findings=tuple(skill_findings),
         )
 
     def run_autonomous(

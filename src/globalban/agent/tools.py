@@ -45,23 +45,22 @@ _LOLBIN_INDICATORS: dict[str, tuple[str, str]] = {
 
 
 def decode_base64_snippets(text: str) -> list[dict[str, str]]:
-    """Decode any Base64 PowerShell payload embedded in command lines."""
+    """Decode Base64 and multi-layer obfuscated PowerShell/CMD payloads (powered by Skill 2: script_deobfuscator)."""
+    from globalban.agent.skills.script_deobfuscator import deobfuscate_command
+
     results: list[dict[str, str]] = []
     if not text:
         return results
-    for match in _BASE64_RE.finditer(text):
-        b64_token = match.group(1)
-        try:
-            raw = base64.b64decode(b64_token, validate=False)
-            decoded = (
-                raw.decode("utf-16le", errors="replace").strip()
-                if b"\x00" in raw
-                else raw.decode("utf-8", errors="replace").strip()
-            )
-            if decoded and any(c.isalnum() for c in decoded):
-                results.append({"encoded": b64_token[:40], "decoded": decoded[:300]})
-        except Exception:
-            continue
+    deob = deobfuscate_command(text)
+    for item in deob.decoded_payloads:
+        results.append({"encoded": item.get("encoded", "")[:40], "decoded": item.get("decoded", "")[:300]})
+    if not results and deob.is_obfuscated:
+        results.append(
+            {
+                "encoded": text[:40],
+                "decoded": deob.deobfuscated_text[:300],
+            }
+        )
     return results
 
 
@@ -362,6 +361,9 @@ def build_investigative_registry(
                 }
             )
 
+        from globalban.agent.skills.process_lineage_forensics import run_process_lineage_forensics_skill
+
+        lineage_report = run_process_lineage_forensics_skill(events=raw_items + list(raw_events))
         return {
             "tool": "process_monitor",
             "process_count": len(observations),
@@ -369,6 +371,8 @@ def build_investigative_registry(
             "logon_ids": logon_ids_seen,
             "decoded_base64_payloads": decoded_payloads,
             "lolbin_indicators": lolbins_detected,
+            "lineage_chains": lineage_report.get("lineage_chains", []),
+            "masquerading_anomalies": lineage_report.get("anomalies", []),
         }
 
     # ── ReAct Capability 2 & 3: Cross-Channel Correlation & Multi-Stage Kill-Chain Hunting ──

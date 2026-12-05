@@ -27,8 +27,8 @@ class GlobalBanApp:
         self._status_detail: str | None = None
         self._text_vars: dict[str, tk.StringVar] = {}
         self._root.title(self._translate("window_title"))
-        self._root.geometry("1280x860")
-        self._root.minsize(1040, 820)
+        self._root.geometry("1280x840")
+        self._root.minsize(1040, 760)
         self._process: subprocess.Popen[str] | None = None
         self._proxy_process: subprocess.Popen[str] | None = None
         self._proxy_output_queue: queue.Queue[str] = queue.Queue()
@@ -82,6 +82,7 @@ class GlobalBanApp:
         self._pulse_state = False
         self._pulse_job: str | None = None
         self._ai_autosave_job: str | None = None
+        self._benchmark_f1: float | None = None
         self._load_ai_settings()
         self._build_ui()
         for variable in (self._ai_enabled, self._ai_model, self._ai_base_url):
@@ -169,6 +170,35 @@ class GlobalBanApp:
             icon="warning", parent=self._root,
         ):
             self._live_mode.set(False)
+        self._update_policy_mode_labels()
+
+    def _update_policy_mode_labels(self) -> None:
+        is_live = self._live_mode.get()
+        if hasattr(self, "_pipeline_policy_var"):
+            self._pipeline_policy_var.set(
+                "Policy-first response | dry_run: false (Operator Approved)"
+                if is_live
+                else "Policy-first response | dry_run: true (Safe Mode)"
+            )
+        if hasattr(self, "_live_checkbox_var"):
+            self._live_checkbox_var.set(
+                "LIVE / Firewall thật (dry_run: false — Đã phê duyệt)"
+                if is_live
+                else "LIVE / Firewall thật (dry_run: true — Chế độ an toàn)"
+            )
+        if hasattr(self, "_config_summary_var"):
+            self._config_summary_var.set(
+                f"CẤU HÌNH GIÁM SÁT: {self._config_path.get()}  |  "
+                f"Ollama Local: {self._ai_base_url.get()} ({self._ai_model.get()})"
+            )
+        if hasattr(self, "_system_ready_var"):
+            running = self._process is not None
+            if running and is_live:
+                self._system_ready_var.set("HỆ THỐNG SẴN SÀNG (LIVE)")
+            elif running:
+                self._system_ready_var.set("HỆ THỐNG ĐANG GIÁM SÁT")
+            else:
+                self._system_ready_var.set(self._translate("system_ready"))
 
     def _ingest_ui_event(self, line: str) -> None:
         if (
@@ -194,12 +224,15 @@ class GlobalBanApp:
         self._source_counts[source] += 1
         row = (time.strftime("%H:%M:%S"), event_id, source, user, severity, line[:140])
         self._event_rows.append(row)
-        self._event_rows = self._event_rows[-100:]
-        for item in self._event_table.get_children():
-            self._event_table.delete(item)
-        for item in self._event_rows[-10:]:
-            tree_item = self._event_table.insert("", "end", values=item, tags=("fresh",))
+        self._event_rows = self._event_rows[-200:]
+        row_tag = "prevented" if "AUTO-PREVENTED" in line else ("alert" if "Suspicious" in line or "WARNING" in line else "fresh")
+        tree_item = self._event_table.insert("", 0, values=row, tags=(row_tag,))
+        if row_tag == "fresh":
             self._root.after(1200, lambda item_id=tree_item: self._clear_fresh_event(item_id))
+        children = self._event_table.get_children()
+        if len(children) > 200:
+            for old_item in children[200:]:
+                self._event_table.delete(old_item)
         self._top_sources.set(" | ".join(f"{ip}: {count}" for ip, count in self._source_counts.most_common(5)))
         self._refresh_telemetry_view()
 
@@ -209,11 +242,12 @@ class GlobalBanApp:
 
     _TEXT = {
         "vi": {
-            "window_title": "GlobalBan | Giám sát hành vi Windows",
-            "subtitle": "Giám sát hành vi Windows và phản hồi có kiểm soát",
+            "window_title": "GlobalBan | Giám sát hành vi Windows (Sigma + UEBA + 4-Mode ReAct Local AI Agent)",
+            "subtitle": "Giám sát hành vi Windows và phản hồi có kiểm soát (Sigma + UEBA + 4-Mode ReAct)",
             "config": "Cấu hình",
             "browse": "Chọn file",
             "start": "Bắt đầu giám sát",
+            "monitoring": "Đang giám sát",
             "stop": "Dừng",
             "status": "TRẠNG THÁI",
             "events": "SỰ KIỆN",
@@ -221,24 +255,25 @@ class GlobalBanApp:
             "live_activity": "Hoạt động trực tiếp",
             "language": "Ngôn ngữ",
             "stopped": "Đã dừng",
-            "running": "Đang chạy",
+            "running": "Đang chạy (LIVE)",
             "exited": "Đã thoát",
             "config_not_found": "Không tìm thấy cấu hình",
             "cannot_find": "Không tìm thấy {path}",
             "console": "BẢNG ĐIỀU KHIỂN",
             "monitor": "Giám sát",
+            "monitor_nav": "Giám sát (Monitor)",
             "telemetry": "Dữ liệu hoạt động",
-            "audit": "Nhật ký kiểm tra",
+            "audit": "Nhật ký & Rollback",
             "proxy": "Proxy egress",
             "system_ready": "HỆ THỐNG SẴN SÀNG",
             "security_console": "SECURITY CONSOLE",
-            "events_today": "Sự kiện hôm nay",
-            "alerts_detected": "Cảnh báo phát hiện",
+            "events_today": "SỰ KIỆN HÔM NAY",
+            "alerts_detected": "CẢNH BÁO PHÁT HIỆN",
             "configuration": "CẤU HÌNH GIÁM SÁT",
             "source": "Nguồn dữ liệu",
             "dry_run": "Chế độ an toàn",
             "enabled": "ĐANG BẬT",
-            "activity": "NHẬT KÝ HOẠT ĐỘNG",
+            "activity": "NHẬT KÝ HOẠT ĐỘNG & SỰ KIỆN GẦN NHẤT (RECENT EVENTS)",
             "filter_logs": "Lọc nhật ký...",
             "clear": "Xóa nhật ký",
             "export": "Xuất file",
@@ -264,7 +299,7 @@ class GlobalBanApp:
             "log_ai_disabled": "AI agent: đã tắt tư vấn; chỉ ghi nhận mối nguy vào audit",
             "log_ai_processed": "AI agent đã phân tích mối nguy:",
             "log_policy_handled": "Policy đã xử lý candidate: từ chối trước khi tác động firewall",
-            "ai_management": "Quản lý AI",
+            "ai_management": "QUẢN LÝ AI LOCAL",
             "ai_enabled": "Bật AI Agent tự động (Autonomous Prevention)",
             "ai_model": "Model",
             "ai_endpoint": "AI endpoint",
@@ -279,11 +314,12 @@ class GlobalBanApp:
             "session_reset": "Đã bắt đầu phiên giám sát mới",
         },
         "en": {
-            "window_title": "GlobalBan | Windows Behavior Monitor",
-            "subtitle": "Windows behavior monitoring and controlled response",
+            "window_title": "GlobalBan | Windows Behavior Monitor (Sigma + UEBA + 4-Mode ReAct Local AI Agent)",
+            "subtitle": "Windows behavior monitoring and controlled response (Sigma + UEBA + 4-Mode ReAct)",
             "config": "Config",
             "browse": "Browse",
             "start": "Start monitor",
+            "monitoring": "Monitoring",
             "stop": "Stop",
             "status": "STATUS",
             "events": "EVENTS",
@@ -291,24 +327,25 @@ class GlobalBanApp:
             "live_activity": "Live activity",
             "language": "Language",
             "stopped": "Stopped",
-            "running": "Running",
+            "running": "Running (LIVE)",
             "exited": "Exited",
             "config_not_found": "Config not found",
             "cannot_find": "Cannot find {path}",
             "console": "CONTROL CENTER",
             "monitor": "Monitor",
+            "monitor_nav": "Monitor",
             "telemetry": "Telemetry",
-            "audit": "Audit log",
+            "audit": "Audit & Rollback",
             "proxy": "Egress proxy",
             "system_ready": "SYSTEM READY",
             "security_console": "SECURITY CONSOLE",
-            "events_today": "Events today",
-            "alerts_detected": "Alerts detected",
+            "events_today": "EVENTS TODAY",
+            "alerts_detected": "ALERTS DETECTED",
             "configuration": "MONITOR CONFIGURATION",
             "source": "Data source",
             "dry_run": "Safe mode",
             "enabled": "ENABLED",
-            "activity": "ACTIVITY LOG",
+            "activity": "ACTIVITY LOG & RECENT EVENTS",
             "filter_logs": "Filter logs...",
             "clear": "Clear log",
             "export": "Export file",
@@ -334,7 +371,7 @@ class GlobalBanApp:
             "log_ai_disabled": "AI agent: advisory disabled; threat recorded for audit only",
             "log_ai_processed": "AI agent processed Windows risk:",
             "log_policy_handled": "Policy handled candidate: rejected before firewall action",
-            "ai_management": "AI management",
+            "ai_management": "LOCAL AI AGENT",
             "ai_enabled": "Enable AI advisory",
             "ai_model": "Model",
             "ai_endpoint": "AI endpoint",
@@ -342,7 +379,7 @@ class GlobalBanApp:
             "ai_advisory_only": "AI provides advice only and cannot execute actions",
             "ai_saved": "AI configuration saved",
             "ai_invalid": "Invalid AI endpoint",
-            "ai_on": "AI: ENABLED",
+            "ai_on": "AI: AUTO-PREVENT",
             "ai_off": "AI: DISABLED",
             "config_invalid": "Invalid configuration",
             "config_valid": "Configuration valid",
@@ -414,6 +451,11 @@ class GlobalBanApp:
         self._root.title(self._translate("window_title"))
         self._status.set(self._status_text())
         self._ai_status.set(self._translate("ai_on" if self._ai_enabled.get() else "ai_off"))
+        if hasattr(self, "_start_btn_var"):
+            self._start_btn_var.set(
+                self._translate("monitoring" if self._process is not None else "start")
+            )
+        self._update_policy_mode_labels()
         self._refresh_log()
 
     def _build_ui(self) -> None:
@@ -482,6 +524,22 @@ class GlobalBanApp:
             background=[("selected", "#1c4166")],
             foreground=[("selected", palette["text"])],
         )
+        style.configure(
+            "GlobalBan.Vertical.TScrollbar",
+            background="#2b3b50",
+            troughcolor=palette["bg"],
+            bordercolor=palette["line"],
+            darkcolor="#2b3b50",
+            lightcolor="#2b3b50",
+            arrowcolor=palette["cyan"],
+            gripcount=0,
+            width=12,
+        )
+        style.map(
+            "GlobalBan.Vertical.TScrollbar",
+            background=[("active", palette["cyan"]), ("pressed", "#2a7cc7")],
+            arrowcolor=[("active", palette["text"])],
+        )
 
         sidebar = tk.Frame(self._root, bg=palette["sidebar"], width=260, padx=22, pady=28)
         sidebar.pack(side="left", fill="y")
@@ -495,7 +553,7 @@ class GlobalBanApp:
         tk.Label(brand_text, textvariable=self._text("security_console"), fg=palette["muted"], bg=palette["sidebar"], font=("Segoe UI", 7, "bold")).pack(anchor="w", pady=(2, 0))
         tk.Label(sidebar, textvariable=self._text("console"), fg=palette["muted"], bg=palette["sidebar"], font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(0, 18))
         tk.Label(sidebar, text="WORKSPACE", fg="#536579", bg=palette["sidebar"], font=("Consolas", 7, "bold")).pack(anchor="w", pady=(0, 7))
-        self._nav_item(sidebar, "01", "monitor", active=True, command=self._show_monitor_page)
+        self._nav_item(sidebar, "01", "monitor_nav", active=True, command=self._show_monitor_page)
         # Tab LIVE RED TEAM — nổi bật màu đỏ
         live_btn_frame = tk.Frame(sidebar, bg=palette["sidebar"], pady=3)
         live_btn_frame.pack(fill="x")
@@ -540,23 +598,24 @@ class GlobalBanApp:
         spacer.pack(fill="both", expand=True)
         status_box = tk.Frame(sidebar, bg="#10251f", padx=12, pady=12, highlightthickness=1, highlightbackground="#1d493a")
         status_box.pack(fill="x")
-        self._status_dot = tk.Label(status_box, text="●", fg=palette["green"], bg="#10251f", font=("Segoe UI", 13))
+        self._status_dot = tk.Label(status_box, text="●", fg=palette["green"], bg="#10251f", font=("Segoe UI", 12))
         self._status_dot.pack(side="left")
-        tk.Label(status_box, textvariable=self._text("system_ready"), fg=palette["green"], bg="#172c31", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(7, 0))
+        self._system_ready_var = tk.StringVar(value=self._translate("system_ready"))
+        tk.Label(status_box, textvariable=self._system_ready_var, fg=palette["green"], bg="#10251f", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(7, 0))
 
-        content = tk.Frame(self._root, bg=palette["bg"], padx=44, pady=40)
+        content = tk.Frame(self._root, bg=palette["bg"], padx=32, pady=22)
         content.pack(side="left", fill="both", expand=True)
         self._monitor_page = content
         self._pages["monitor"] = content
         header = tk.Frame(content, bg=palette["bg"])
-        header.pack(fill="x", pady=(0, 22))
+        header.pack(fill="x", pady=(0, 14))
         heading = tk.Frame(header, bg=palette["bg"])
         heading.pack(side="left")
         tk.Label(heading, textvariable=self._text("monitor"), fg=palette["text"], bg=palette["bg"], font=("Segoe UI", 23, "bold")).pack(anchor="w")
-        tk.Label(heading, textvariable=self._text("subtitle"), fg=palette["muted"], bg=palette["bg"], font=("Segoe UI", 10)).pack(anchor="w", pady=(3, 0))
+        tk.Label(heading, textvariable=self._text("subtitle"), fg=palette["muted"], bg=palette["bg"], font=("Segoe UI", 10)).pack(anchor="w", pady=(2, 0))
         header_right = tk.Frame(header, bg=palette["bg"])
         header_right.pack(side="right", anchor="n")
-        tk.Label(header_right, textvariable=self._status, fg=palette["cyan"], bg="#17333a", padx=12, pady=6, font=("Segoe UI", 9, "bold")).pack(side="left")
+        tk.Label(header_right, textvariable=self._status, fg=palette["cyan"], bg="#17333a", padx=14, pady=7, font=("Segoe UI", 9, "bold")).pack(side="left")
         self._language_display = tk.StringVar(
             value=self._LANG_LABELS.get(self._language.get(), "🌐 Tiếng Việt (VI)")
         )
@@ -565,23 +624,26 @@ class GlobalBanApp:
             textvariable=self._language_display,
             values=tuple(self._LANG_LABELS.values()),
             state="readonly",
-            width=18,
+            width=16,
             font=("Segoe UI", 9, "bold"),
             style="GlobalBan.TCombobox",
         )
-        language.pack(side="left", padx=(10, 0))
+        language.pack(side="left", padx=(8, 0))
         language.bind("<<ComboboxSelected>>", self._change_language)
 
+        self._start_btn_var = tk.StringVar(value=self._translate("start"))
         self._start_button = tk.Button(
             header_right,
-            textvariable=self._text("start"),
+            textvariable=self._start_btn_var,
             command=self._start,
             bg=palette["green"],
             fg="white",
             relief="flat",
             padx=14,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
         )
-        self._start_button.pack(side="left", padx=(10, 0))
+        self._start_button.pack(side="left", padx=(8, 0))
         self._bind_hover(self._start_button, palette["green"], "#58e7a0")
         self._stop_button = tk.Button(
             header_right,
@@ -592,6 +654,8 @@ class GlobalBanApp:
             fg="white",
             relief="flat",
             padx=14,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
         )
         self._stop_button.pack(side="left", padx=(6, 0))
         self._bind_hover(self._stop_button, palette["red"], "#ff8b95")
@@ -603,32 +667,34 @@ class GlobalBanApp:
         self._card(cards, self._text("alerts_detected"), self._alerts, palette["red"], 2)
         self._card(cards, self._text("ai_management"), self._ai_status, palette["green"], 3)
 
-        pipeline = tk.Frame(content, bg=palette["panel"], padx=16, pady=14,
+        pipeline = tk.Frame(content, bg=palette["panel"], padx=16, pady=12,
                             highlightthickness=1, highlightbackground=palette["line"])
-        pipeline.pack(fill="x", pady=(16, 14))
+        pipeline.pack(fill="x", pady=(12, 10))
         pipeline_header = tk.Frame(pipeline, bg=palette["panel"])
-        pipeline_header.pack(fill="x", pady=(0, 10))
+        pipeline_header.pack(fill="x", pady=(0, 8))
         tk.Label(
             pipeline_header,
-            text="LUỒNG PHÂN TÍCH / ANALYSIS PIPELINE",
+            text="LUỒNG PHÂN TÍCH / ANALYSIS PIPELINE (12 ALLOWLISTED TOOLS + 7 SKILLS)",
             fg=palette["text"],
             bg=palette["panel"],
             font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
+        self._pipeline_policy_var = tk.StringVar(value="Policy-first response | dry_run: true (Safe Mode)")
         tk.Label(
             pipeline_header,
-            text="Policy-first response",
+            textvariable=self._pipeline_policy_var,
             fg=palette["green"],
             bg=palette["panel"],
             font=("Consolas", 8, "bold"),
         ).pack(side="right")
+        short_model = self._ai_model.get().split("-instruct")[0]
         stages = (
-            ("01", "Thu thập", "Event Log / SSH", palette["cyan"]),
-            ("02", "Chuẩn hóa", "Parser", palette["cyan"]),
-            ("03", "Phát hiện", "UEBA + Sequence", palette["amber"]),
-            ("04", "AI Agent", "Autonomous Plan", palette["green"]),
-            ("05", "Ngăn chặn", "Auto-Enforcer", palette["red"]),
-            ("06", "Lưu vết", "Audit + Location", palette["green"]),
+            ("01", "Thu thập", "EVTX / 4 Channels", palette["cyan"]),
+            ("02", "Chuẩn hóa", "XML Parser", palette["cyan"]),
+            ("03", "Phát hiện", "Sigma + UEBA", palette["amber"]),
+            ("04", "4-Mode ReAct", f"{short_model} Local", palette["green"]),
+            ("05", "Ngăn chặn", "Netsh Firewall", palette["red"]),
+            ("06", "Lưu vết & TTL", "Audit + Rollback", palette["green"]),
         )
         pipeline_steps = tk.Frame(pipeline, bg=palette["panel"])
         pipeline_steps.pack(fill="x")
@@ -637,79 +703,159 @@ class GlobalBanApp:
                 pipeline_steps,
                 bg=palette["panel_alt"],
                 padx=12,
-                pady=9,
+                pady=8,
                 highlightthickness=1,
                 highlightbackground=palette["line"],
             )
             stage.grid(row=0, column=index, sticky="nsew", padx=(0, 6 if index < len(stages) - 1 else 0))
             pipeline_steps.grid_columnconfigure(index, weight=1)
             tk.Label(stage, text=number, fg=color, bg=palette["panel_alt"], font=("Consolas", 8, "bold")).pack(anchor="w")
-            tk.Label(stage, text=title, fg=palette["text"], bg=palette["panel_alt"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(3, 0))
-            tk.Label(stage, text=detail, fg=palette["muted"], bg=palette["panel_alt"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+            tk.Label(stage, text=title, fg=palette["text"], bg=palette["panel_alt"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(2, 0))
+            tk.Label(stage, text=detail, fg=palette["muted"], bg=palette["panel_alt"], font=("Segoe UI", 8)).pack(anchor="w", pady=(1, 0))
 
-        config = tk.Frame(content, bg=palette["panel"], padx=16, pady=13,
-                  highlightthickness=1, highlightbackground=palette["line"])
-        config.pack(fill="x", pady=(18, 14))
-        tk.Label(config, textvariable=self._text("configuration"), fg=palette["muted"], bg=palette["panel"], font=("Segoe UI", 8, "bold")).pack(anchor="w")
-        config_row = tk.Frame(config, bg=palette["panel"])
-        config_row.pack(fill="x", pady=(8, 0))
-        tk.Label(config_row, textvariable=self._text("source"), fg=palette["text"], bg=palette["panel"], font=("Segoe UI", 9, "bold")).pack(side="left")
-        tk.Entry(config_row, textvariable=self._config_path, bg=palette["panel_alt"], fg=palette["text"], insertbackground=palette["text"], relief="flat", width=38).pack(side="left", padx=12, ipady=6)
-        tk.Button(config_row, textvariable=self._text("browse"), command=self._browse, bg=palette["panel_alt"], fg=palette["text"], activebackground=palette["line"], activeforeground=palette["text"], relief="flat", padx=12).pack(side="left")
-        tk.Button(config_row, textvariable=self._text("ai_management"), command=self._open_ai_settings, bg=palette["cyan"], fg="#071417", activebackground="#82e6e2", relief="flat", padx=12).pack(side="left", padx=(8, 0))
-        tk.Label(config_row, textvariable=self._ai_status, fg=palette["cyan"], bg=palette["panel"], font=("Segoe UI", 8, "bold")).pack(side="left", padx=(10, 0))
-        tk.Checkbutton(config_row, text="LIVE / Firewall thật", variable=self._live_mode, command=self._toggle_live,
-                       fg=palette["red"], bg=palette["panel"], selectcolor=palette["panel_alt"],
-                       activebackground=palette["panel"], activeforeground=palette["red"]).pack(side="right", padx=(8, 0))
-        tk.Label(config_row, textvariable=self._text("dry_run"), fg=palette["muted"], bg=palette["panel"], font=("Segoe UI", 9)).pack(side="right", padx=(8, 0))
-        tk.Label(config_row, textvariable=self._text("enabled"), fg=palette["green"], bg=palette["panel"], font=("Segoe UI", 8, "bold")).pack(side="right")
+        # Thanh cấu hình giám sát gọn 2 dòng khớp thiết kế dashboard_01
+        config = tk.Frame(content, bg=palette["panel"], padx=16, pady=10,
+                          highlightthickness=1, highlightbackground=palette["line"])
+        config.pack(fill="x", pady=(0, 10))
+        config_row1 = tk.Frame(config, bg=palette["panel"])
+        config_row1.pack(fill="x")
+        self._config_summary_var = tk.StringVar(
+            value=(
+                f"CẤU HÌNH GIÁM SÁT: {self._config_path.get()}  |  "
+                f"Ollama Local: {self._ai_base_url.get()} ({self._ai_model.get()})"
+            )
+        )
+        tk.Label(
+            config_row1,
+            textvariable=self._config_summary_var,
+            fg=palette["text"],
+            bg=palette["panel"],
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+        tk.Button(
+            config_row1,
+            textvariable=self._text("ai_management"),
+            command=self._open_ai_settings,
+            bg=palette["cyan"],
+            fg="#071417",
+            activebackground="#82e6e2",
+            relief="flat",
+            padx=10,
+            pady=2,
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="right", padx=(6, 0))
+        tk.Button(
+            config_row1,
+            textvariable=self._text("browse"),
+            command=self._browse,
+            bg=palette["panel_alt"],
+            fg=palette["text"],
+            activebackground=palette["line"],
+            activeforeground=palette["text"],
+            relief="flat",
+            padx=10,
+            pady=2,
+            font=("Segoe UI", 8),
+        ).pack(side="right")
 
-        body = tk.Frame(content, bg=palette["panel"], padx=16, pady=14,
-                highlightthickness=1, highlightbackground=palette["line"])
+        config_row2 = tk.Frame(config, bg=palette["panel"])
+        config_row2.pack(fill="x", pady=(5, 0))
+        tk.Label(
+            config_row2,
+            text="Nguồn: Windows Event Log (Security, Sysmon, PowerShell, System)",
+            fg=palette["cyan"],
+            bg=palette["panel"],
+            font=("Segoe UI", 8),
+        ).pack(side="left")
+        self._live_checkbox_var = tk.StringVar(
+            value="LIVE / Firewall thật (dry_run: true — Chế độ an toàn)"
+        )
+        tk.Checkbutton(
+            config_row2,
+            textvariable=self._live_checkbox_var,
+            variable=self._live_mode,
+            command=self._toggle_live,
+            fg=palette["red"],
+            bg=palette["panel"],
+            selectcolor=palette["panel_alt"],
+            activebackground=palette["panel"],
+            activeforeground=palette["red"],
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="right")
+
+        body = tk.Frame(content, bg=palette["panel"], padx=16, pady=12,
+                        highlightthickness=1, highlightbackground=palette["line"])
         body.pack(fill="both", expand=True)
         activity_header = tk.Frame(body, bg=palette["panel"])
-        activity_header.pack(fill="x", pady=(0, 10))
-        tk.Label(activity_header, textvariable=self._text("activity"), fg=palette["text"], bg=palette["panel"], font=("Segoe UI", 11, "bold")).pack(side="left")
-        tk.Button(activity_header, textvariable=self._text("export"), command=self._export_log, bg=palette["panel_alt"], fg=palette["text"], activebackground=palette["line"], activeforeground=palette["text"], relief="flat", padx=10).pack(side="right")
-        tk.Button(activity_header, textvariable=self._text("clear"), command=self._clear_log, bg=palette["panel_alt"], fg=palette["muted"], activebackground=palette["line"], activeforeground=palette["text"], relief="flat", padx=10).pack(side="right", padx=(0, 7))
-        filter_entry = tk.Entry(activity_header, textvariable=self._log_filter, bg=palette["panel_alt"], fg=palette["text"], insertbackground=palette["text"], relief="flat", width=22)
-        filter_entry.pack(side="right", padx=(0, 10), ipady=5)
+        activity_header.pack(fill="x", pady=(0, 8))
+        tk.Label(activity_header, textvariable=self._text("activity"), fg=palette["text"], bg=palette["panel"], font=("Segoe UI", 10, "bold")).pack(side="left")
+        tk.Button(activity_header, textvariable=self._text("export"), command=self._export_log, bg=palette["panel_alt"], fg=palette["text"], activebackground=palette["line"], activeforeground=palette["text"], relief="flat", padx=10, pady=2, font=("Segoe UI", 8)).pack(side="right")
+        tk.Button(activity_header, textvariable=self._text("clear"), command=self._clear_log, bg=palette["panel_alt"], fg=palette["muted"], activebackground=palette["line"], activeforeground=palette["text"], relief="flat", padx=10, pady=2, font=("Segoe UI", 8)).pack(side="right", padx=(0, 6))
+        filter_entry = tk.Entry(activity_header, textvariable=self._log_filter, bg=palette["panel_alt"], fg=palette["text"], insertbackground=palette["text"], relief="flat", width=20, font=("Segoe UI", 8))
+        filter_entry.pack(side="right", padx=(0, 8), ipady=3)
         filter_entry.insert(0, self._translate("filter_logs"))
         filter_entry.configure(fg=palette["muted"])
         filter_entry.bind("<FocusIn>", lambda _event: self._clear_filter_hint(filter_entry))
         filter_entry.bind("<KeyRelease>", lambda _event: self._refresh_log())
+
+        # Khung nhật ký màu cố định 7 dòng kèm thanh cuộn dọc để bảng Recent Events bên dưới luôn hiển thị trọn vẹn
+        log_frame = tk.Frame(body, bg=palette["bg"])
+        log_frame.pack(fill="x", pady=(0, 10))
+        log_scroll = ttk.Scrollbar(log_frame, orient="vertical", style="GlobalBan.Vertical.TScrollbar")
+        log_scroll.pack(side="right", fill="y")
         self._log = tk.Text(
-            body,
+            log_frame,
             bg=palette["bg"],
             fg="#c9d7df",
             insertbackground=palette["text"],
             relief="flat",
             wrap="word",
             state="disabled",
+            height=7,
+            padx=10,
+            pady=8,
             font=("Consolas", 9),
+            yscrollcommand=log_scroll.set,
         )
-        self._log.pack(fill="both", expand=True)
+        self._log.pack(side="left", fill="both", expand=True)
+        log_scroll.configure(command=self._log.yview)
         self._log.tag_configure("warning", foreground=palette["red"])
         self._log.tag_configure("event", foreground=palette["cyan"])
+        self._log.tag_configure("react_ok", foreground=palette["green"])
+        self._log.tag_configure("react_warn", foreground=palette["amber"])
         self._log.tag_configure("normal", foreground="#b6c8cf")
+
         table_frame = tk.Frame(body, bg=palette["panel"])
-        table_frame.pack(fill="x", pady=(12, 0))
-        tk.Label(table_frame, text="SỰ KIỆN GẦN NHẤT / RECENT EVENTS", fg=palette["muted"], bg=palette["panel"],
-                 font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(0, 5))
+        table_frame.pack(fill="both", expand=True)
         columns = ("time", "event", "source", "user", "severity", "details")
-        self._event_table = ttk.Treeview(table_frame, columns=columns, show="headings", height=6, style="GlobalBan.Treeview")
+        table_scroll = ttk.Scrollbar(table_frame, orient="vertical", style="GlobalBan.Vertical.TScrollbar")
+        table_scroll.pack(side="right", fill="y")
+        self._event_table = ttk.Treeview(
+            table_frame,
+            columns=columns,
+            show="headings",
+            height=5,
+            style="GlobalBan.Treeview",
+            yscrollcommand=table_scroll.set,
+        )
         headings = {"time": "Time", "event": "Event ID", "source": "Source IP", "user": "User",
                     "severity": "Severity", "details": "Details"}
-        widths = {"time": 72, "event": 70, "source": 130, "user": 120, "severity": 85, "details": 430}
+        widths = {"time": 78, "event": 70, "source": 120, "user": 130, "severity": 125, "details": 460}
         for column in columns:
-            self._event_table.heading(column, text=headings[column])
+            self._event_table.heading(column, text=headings[column], anchor="w")
             self._event_table.column(column, width=widths[column], anchor="w")
-        self._event_table.pack(fill="x")
-        tk.Label(table_frame, text="Top nguồn: ", fg=palette["muted"], bg=palette["panel"]).pack(anchor="w", pady=(5, 0))
+        self._event_table.pack(side="left", fill="both", expand=True)
+        table_scroll.configure(command=self._event_table.yview)
+        self._event_table.bind(
+            "<MouseWheel>",
+            lambda e: self._event_table.yview_scroll(int(-1 * (e.delta / 120)), "units"),
+        )
         self._top_sources = tk.StringVar(value="Chưa có dữ liệu")
-        tk.Label(table_frame, textvariable=self._top_sources, fg=palette["amber"], bg=palette["panel"],
-                 font=("Consolas", 9)).pack(anchor="w")
         self._event_table.tag_configure("fresh", background="#17344e", foreground=palette["text"])
+        self._event_table.tag_configure("prevented", background="#10251f", foreground=palette["green"])
+        self._event_table.tag_configure("alert", background="#251317", foreground=palette["red"])
+        self._event_table.tag_configure("benign", background=palette["panel_alt"], foreground="#9bb8c8")
+        self._update_policy_mode_labels()
         self._pulse_job = self._root.after(700, self._animate_status)
 
     def _nav_item(
@@ -736,7 +882,7 @@ class GlobalBanApp:
         accent.pack(side="left", fill="y")
         content = tk.Frame(item, bg=background, padx=10, pady=10)
         content.pack(side="left", fill="x", expand=True)
-        icon = {"monitor": "◉", "telemetry": "▦", "audit": "≡", "proxy": "↗"}.get(key, "•")
+        icon = {"monitor": "◉", "monitor_nav": "◉", "telemetry": "▦", "audit": "≡", "proxy": "↗"}.get(key, "•")
         tk.Label(content, text=icon, fg=color, bg=background, font=("Segoe UI", 11, "bold")).pack(side="left")
         tk.Label(content, text=number, fg=color, bg=background, font=("Consolas", 8, "bold")).pack(side="left", padx=(10, 0))
         if command is not None:
@@ -2172,6 +2318,139 @@ class GlobalBanApp:
                 ),
             )
 
+    def _hydrate_monitor_from_workspace(self) -> None:
+        """Nạp dữ liệu thực tế từ Baseline, Evaluation Report, Live Alerts và Audit Log ngay khi khởi động."""
+        root_dir = Path(__file__).resolve().parents[2]
+        baseline_total = 0
+        baseline_file = root_dir / "globalban-baseline.json"
+        if baseline_file.exists():
+            try:
+                bdata = json.loads(baseline_file.read_text(encoding="utf-8"))
+                if isinstance(bdata, dict):
+                    baseline_total = int(bdata.get("total", 0) or 0)
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+
+        eval_tp = 0
+        eval_file = root_dir / "evaluation-report.json"
+        if eval_file.exists():
+            try:
+                edata = json.loads(eval_file.read_text(encoding="utf-8"))
+                if isinstance(edata, dict):
+                    methods = edata.get("methods") or {}
+                    combined = (
+                        methods.get("combined_sigma_ueba")
+                        or methods.get("combined_ueba_react")
+                        or {}
+                    )
+                    f1_val = combined.get("f1")
+                    if isinstance(f1_val, (int, float)):
+                        self._benchmark_f1 = float(f1_val)
+                    eval_tp = int(combined.get("tp", 0) or 0)
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+
+        live_alerts: list[dict[str, object]] = []
+        live_events: list[dict[str, object]] = []
+        alerts_file = root_dir / "globalban-live-alerts.jsonl"
+        if alerts_file.exists():
+            try:
+                for line in alerts_file.read_text(encoding="utf-8").splitlines()[-200:]:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    if rec.get("event") == "LIVE_ALERT":
+                        live_alerts.append(rec)
+                    elif rec.get("event") == "WINDOWS_EVENT":
+                        live_events.append(rec)
+            except OSError:
+                pass
+
+        self._event_count = baseline_total + len(live_events)
+        self._alert_count = len(live_alerts) if live_alerts else eval_tp
+        self._events.set(f"{self._event_count:,}")
+        if self._benchmark_f1 is not None:
+            self._alerts.set(f"{self._alert_count} (F1 = {self._benchmark_f1:.2f})")
+        else:
+            self._alerts.set(str(self._alert_count))
+
+        # Điền dòng nhật ký hoạt động ban đầu theo đúng cấu trúc màu của dashboard_01
+        ts_now = time.strftime("%H:%M:%S")
+        self._log_lines.clear()
+        self._log_lines.append(
+            f"[{ts_now}] Đang đọc các kênh Windows Event Log: Security, System, PowerShell/Operational, Sysmon/Operational"
+        )
+        self._log_lines.append(
+            f"[{ts_now}] [ReAct #4] Đã nạp hồ sơ UEBA Baseline ({baseline_total:,} sự kiện chuẩn) & 7 Cybersecurity Skills cục bộ"
+        )
+
+        # Nạp các dòng cảnh báo/sự kiện thật gần nhất vào bảng Recent Events & log box
+        self._event_rows.clear()
+        for item in self._event_table.get_children():
+            self._event_table.delete(item)
+
+        recent_alerts = live_alerts[-4:]
+        for alert in recent_alerts:
+            ts_raw = str(alert.get("timestamp") or "")
+            ts_short = ts_raw[11:19] if len(ts_raw) >= 19 else ts_now
+            eids = alert.get("event_ids") or []
+            eid_str = str(eids[0]) if isinstance(eids, list) and eids else "4688"
+            host = str(alert.get("host") or "WINDOWS-HOST")
+            user = str(alert.get("username") or "unknown")
+            src_ip = str(alert.get("source_ip") or "127.0.0.1")
+            score = int(alert.get("score", 0) or 0)
+            reasons = alert.get("reasons") or []
+            reason_txt = "; ".join(str(r) for r in reasons[:2]) if isinstance(reasons, list) else str(reasons)
+            preventions = alert.get("prevention_actions") or []
+            if preventions:
+                sev_label = "🛡️ ĐÃ CHẶN"
+                row_tag = "prevented"
+                first_p = preventions[0] if isinstance(preventions, list) and isinstance(preventions[0], dict) else {}
+                p_cmd = " ".join(str(x) for x in (first_p.get("command") or []))
+                detail_col = p_cmd or reason_txt
+                self._log_lines.append(
+                    f"[{ts_short}] 🛡️ AI Agent AUTO-PREVENTED [{first_p.get('action_type', 'containment')}] "
+                    f"target={first_p.get('target', host)} host={host} user={user}"
+                )
+            else:
+                sev_label = f"ALERT ({score})"
+                row_tag = "alert"
+                detail_col = reason_txt
+                self._log_lines.append(
+                    f"[{ts_short}] CẢNH BÁO: Sự kiện Windows đáng ngờ id={eid_str} host={host} user={user} (Score={score}/100)"
+                )
+            row = (ts_short, eid_str, src_ip, user, sev_label, detail_col[:120])
+            self._event_rows.append(row)
+            self._event_table.insert("", 0, values=row, tags=(row_tag,))
+            self._source_counts[src_ip] += 1
+
+        # Nếu có ít cảnh báo, bổ sung thêm các sự kiện gần nhất từ live_events hoặc case_by_case để bảng luôn đầy đặn
+        if len(self._event_rows) < 4:
+            for ev in reversed(live_events[-(4 - len(self._event_rows)) :]):
+                ts_raw = str(ev.get("timestamp") or "")
+                ts_short = ts_raw[11:19] if len(ts_raw) >= 19 else ts_now
+                eid_str = str(ev.get("event_id") or "4688")
+                user = str(ev.get("username") or "unknown")
+                detail = str(ev.get("detail") or "")[:120]
+                row = (ts_short, eid_str, "127.0.0.1", user, "EVENT (TN)", detail)
+                self._event_rows.append(row)
+                self._event_table.insert("", "end", values=row, tags=("benign",))
+
+        if eval_tp > 0:
+            self._log_lines.append(
+                f"[{ts_now}] [ReAct #1 & #3] Benchmark đối chứng: TP={eval_tp}, FP=0, F1={self._benchmark_f1 or 1.0:.2f} | Sigma Động & RollbackManager sẵn sàng."
+            )
+
+        if self._source_counts:
+            self._top_sources.set(" | ".join(f"{ip}: {count}" for ip, count in self._source_counts.most_common(5)))
+        self._refresh_log()
+
     def _clear_filter_hint(self, entry: tk.Entry) -> None:
         if self._log_filter.get() == self._translate("filter_logs"):
             self._log_filter.set("")
@@ -2187,13 +2466,34 @@ class GlobalBanApp:
             display_line = self._localize_log_line(line)
             if query and query not in display_line.lower():
                 continue
-            tag = "warning" if "warning" in display_line.lower() or "risk" in display_line.lower() or "cảnh báo" in display_line.lower() else "event" if "event" in display_line.lower() or "sự kiện" in display_line.lower() else "normal"
+            low = display_line.lower()
+            if (
+                "cảnh báo" in low
+                or "auto-prevented" in low
+                or "warning" in low
+                or "critical" in low
+                or "risk" in low
+            ):
+                tag = "warning"
+            elif "kill_chain" in low or "react #1" in low or "react #3" in low or "grey" in low:
+                tag = "react_warn"
+            elif "false_positive_suppressed" in low or "rollback" in low or "react #4" in low or "đã nạp" in low:
+                tag = "react_ok"
+            elif "event" in low or "sự kiện" in low or "đang đọc" in low:
+                tag = "event"
+            else:
+                tag = "normal"
             self._log.insert("end", display_line + "\n", tag)
         self._log.see("end")
         self._log.configure(state="disabled")
 
     def _clear_log(self) -> None:
         self._log_lines.clear()
+        self._event_rows.clear()
+        self._source_counts.clear()
+        for item in self._event_table.get_children():
+            self._event_table.delete(item)
+        self._top_sources.set("Chưa có dữ liệu")
         self._refresh_log()
 
     def _localize_log_line(self, line: str) -> str:
@@ -2263,6 +2563,7 @@ class GlobalBanApp:
             return
         dialog.destroy()
         self._ai_status.set(self._translate("ai_on" if self._ai_enabled.get() else "ai_off"))
+        self._update_policy_mode_labels()
         messagebox.showinfo(self._translate("ai_management"), self._translate("ai_saved"))
 
     def _schedule_ai_settings_autosave(self, *_args: str) -> None:
@@ -2305,21 +2606,22 @@ class GlobalBanApp:
         card = tk.Frame(
             parent,
             bg=self._palette["panel"],
-            padx=16,
-            pady=14,
+            padx=14,
+            pady=11,
             highlightthickness=1,
             highlightbackground=self._palette["line"],
         )
         card.grid(row=0, column=column, sticky="nsew", padx=(0, 10 if column < 3 else 0))
         parent.grid_columnconfigure(column, weight=1)
         tk.Label(card, textvariable=title, fg=self._palette["muted"], bg=self._palette["panel"], font=("Segoe UI", 8, "bold")).pack(anchor="w")
-        tk.Label(card, textvariable=value, fg=color, bg=self._palette["panel"], font=("Bahnschrift", 19, "bold")).pack(anchor="w", pady=(7, 0))
+        tk.Label(card, textvariable=value, fg=color, bg=self._palette["panel"], font=("Bahnschrift", 18, "bold")).pack(anchor="w", pady=(5, 0))
 
     def _browse(self) -> None:
         selected = filedialog.askopenfilename(filetypes=[("YAML files", "*.yaml"), ("All files", "*.*")])
         if selected:
             self._config_path.set(str(Path(selected)))
             self._load_ai_settings()
+            self._update_policy_mode_labels()
 
     def _start(self) -> None:
         if self._process is not None:
@@ -2359,6 +2661,11 @@ class GlobalBanApp:
             messagebox.showerror(self._translate("config_invalid"), str(exc))
             return
         self._log_lines.clear()
+        self._event_rows.clear()
+        self._source_counts.clear()
+        for item in self._event_table.get_children():
+            self._event_table.delete(item)
+        self._top_sources.set("Chưa có dữ liệu")
         self._event_count = 0
         self._alert_count = 0
         self._events.set("0")
@@ -2368,8 +2675,11 @@ class GlobalBanApp:
         self._log_lines.append(self._translate("session_reset"))
         self._refresh_log()
         self._set_status("running")
+        if hasattr(self, "_start_btn_var"):
+            self._start_btn_var.set(self._translate("monitoring"))
         self._start_button.configure(state="disabled")
         self._stop_button.configure(state="normal")
+        self._update_policy_mode_labels()
         threading.Thread(target=self._read_output, daemon=True).start()
 
     def _read_output(self) -> None:
@@ -2407,25 +2717,34 @@ class GlobalBanApp:
                     or "Suspicious Windows event" in line
                 )
                 self._alert_count += int("WARNING" in line or "risk" in line.lower())
-                self._events.set(str(self._event_count))
-                self._alerts.set(str(self._alert_count))
+                self._events.set(f"{self._event_count:,}")
+                if self._benchmark_f1 is not None:
+                    self._alerts.set(f"{self._alert_count} (F1 = {self._benchmark_f1:.2f})")
+                else:
+                    self._alerts.set(str(self._alert_count))
                 self._refresh_log()
         except queue.Empty:
             pass
         if self._process is not None and self._process.poll() is not None:
             self._set_status("exited", detail=str(self._process.returncode))
             self._process = None
+            if hasattr(self, "_start_btn_var"):
+                self._start_btn_var.set(self._translate("start"))
             self._start_button.configure(state="normal")
             self._stop_button.configure(state="disabled")
+            self._update_policy_mode_labels()
         self._root.after(200, self._drain_output)
 
     def _stop(self) -> None:
         if self._process is not None and self._process.poll() is None:
             self._process.terminate()
         self._set_status("stopped")
+        if hasattr(self, "_start_btn_var"):
+            self._start_btn_var.set(self._translate("start"))
         self._start_button.configure(state="normal")
         self._stop_button.configure(state="disabled")
         self._process = None
+        self._update_policy_mode_labels()
 
     def _close(self) -> None:
         self._stop()

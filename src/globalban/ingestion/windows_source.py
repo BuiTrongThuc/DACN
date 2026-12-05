@@ -20,14 +20,18 @@ $logs = @({quoted_names})
     $events = foreach ($log in $logs) {{
     try {{
         Get-WinEvent -LogName $log -MaxEvents 1000 -ErrorAction Stop |
-            Where-Object {{ $_.TimeCreated -ge $start -and $_.Message -notmatch 'GLOBALBAN_INTERNAL_POLL' -and $_.Message -notmatch 'GlobalBan channel unavailable:' }}
+            Where-Object {{ # GLOBALBAN_INTERNAL_POLL
+                $_.TimeCreated -ge $start -and $_.Message -notmatch 'GLOBALBAN_INTERNAL_POLL' -and $_.Message -notmatch 'GlobalBan channel unavailable:' -and $_.Message -notmatch 'GetBytes\(\$_\.ToXml\(\)\)'
+            }}
     }} catch {{
         [Console]::Error.WriteLine("GlobalBan channel unavailable: $log - $($_.Exception.Message)")
     }}
 }}
 $events |
     Sort-Object TimeCreated |
-    ForEach-Object {{ [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.ToXml())) }}
+    ForEach-Object {{ # GLOBALBAN_INTERNAL_POLL
+        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.ToXml()))
+    }}
 exit 0
 """
 

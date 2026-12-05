@@ -20,6 +20,12 @@ from globalban.actions.block_ip import IPBlocker
 from globalban.actions.enforcer import ActionEnforcer
 from globalban.agent.router import ToolPlan, choose_prevention_actions, choose_tools
 from globalban.agent.runtime import AgentRuntime, ReActStep, strip_reasoning_think_tags
+from globalban.agent.skills import (
+    SKILL_SPECS,
+    SOCFeedbackLearner,
+    deobfuscate_command,
+    run_dfir_timeline_exporter_skill,
+)
 from globalban.agent.tools import TOOL_SPECS, build_investigative_registry
 from globalban.ai.client import (
     DEFAULT_CODER_MODEL,
@@ -58,34 +64,39 @@ _BASE64_TOKEN_RE = re.compile(r"(?:-[eE](?:nc(?:odedcommand)?)?\s+|FromBase64Str
 
 
 def extract_and_decode_base64_payloads(texts: list[str]) -> list[dict[str, str]]:
-    """Agentic tool: Automatically detect and decode Base64-encoded PowerShell payloads in logs."""
+    """Agentic tool (Skill 2): Automatically detect and decode Base64 & multi-layer obfuscated PowerShell/CMD payloads."""
     decoded_items: list[dict[str, str]] = []
     seen: set[str] = set()
     for text in texts:
         if not text:
             continue
-        for match in _BASE64_TOKEN_RE.finditer(text):
-            b64_str = match.group(1)
-            if b64_str in seen:
+        deob = deobfuscate_command(text)
+        for item in deob.decoded_payloads:
+            enc = item.get("encoded", "")
+            dec = item.get("decoded", "")
+            if not dec or enc in seen:
                 continue
-            seen.add(b64_str)
-            try:
-                raw = base64.b64decode(b64_str, validate=False)
-                # PowerShell -EncodedCommand thường dùng UTF-16LE, trong khi FromBase64String thường dùng UTF-8
-                if b"\x00" in raw:
-                    decoded = raw.decode("utf-16le", errors="replace").strip()
-                else:
-                    decoded = raw.decode("utf-8", errors="replace").strip()
-                cleaned_decoded, _ = sanitize_untrusted_log_text(decoded)
-                if cleaned_decoded and any(c.isalnum() for c in cleaned_decoded):
+            seen.add(enc)
+            cleaned_decoded, _ = sanitize_untrusted_log_text(dec)
+            if cleaned_decoded and any(c.isalnum() for c in cleaned_decoded):
+                decoded_items.append(
+                    {
+                        "encoded_snippet": enc[:48] + ("..." if len(enc) > 48 else ""),
+                        "decoded_text": cleaned_decoded[:400],
+                    }
+                )
+        if deob.is_obfuscated and not deob.decoded_payloads:
+            key = text[:48]
+            if key not in seen:
+                seen.add(key)
+                cleaned_decoded, _ = sanitize_untrusted_log_text(deob.deobfuscated_text)
+                if cleaned_decoded:
                     decoded_items.append(
                         {
-                            "encoded_snippet": b64_str[:48] + ("..." if len(b64_str) > 48 else ""),
+                            "encoded_snippet": key + ("..." if len(text) > 48 else ""),
                             "decoded_text": cleaned_decoded[:400],
                         }
                     )
-            except Exception:
-                continue
     return decoded_items
 
 _INJECTION_PATTERNS = re.compile(
@@ -528,6 +539,7 @@ class NaturalLanguageAgent:
         baseline_path: str | Path = "globalban-baseline.json",
         eval_report_path: str | Path = "evaluation-report.json",
         feedback_path: str | Path = "globalban-chat-feedback.jsonl",
+        soc_exceptions_path: str | Path = "globalban-soc-exceptions.jsonl",
         knowledge: CombinedDatasetKnowledge | None = None,
         max_recent_turns: int = 4,
     ) -> None:
@@ -544,6 +556,7 @@ class NaturalLanguageAgent:
         self._baseline_path = _resolve_file(baseline_path)
         self._eval_report_path = _resolve_file(eval_report_path)
         self._feedback_path = _resolve_file(feedback_path)
+        self._soc_exceptions_path = _resolve_file(soc_exceptions_path)
         self._knowledge = knowledge
         self._max_recent_turns = max_recent_turns
         self._history: list[dict[str, str]] = []
@@ -690,6 +703,68 @@ class NaturalLanguageAgent:
                 self._conversation_summary = combined[-900:]
             else:
                 self._conversation_summary = new_chunk[-900:]
+
+    def list_learned_skills(self) -> tuple[dict[str, str], ...]:
+        """Return metadata for all 7 specialized cybersecurity skills learned by the AI Agent."""
+        return tuple(
+            {
+                "name": s.name,
+                "title": s.title,
+                "category": s.category,
+                "description": s.description,
+            }
+            for s in SKILL_SPECS
+        )
+
+    def learn_soc_exception(
+        self,
+        *,
+        host: str,
+        username: str,
+        image: str = "*",
+        parent_image: str = "*",
+        command_pattern: str = "*",
+        reason: str,
+        analyst: str = "soc-analyst",
+        ttl_days: int = 30,
+        mitre_technique: str = "",
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Skill 6 (Human-in-the-Loop): Register a TTL-scoped SOC-approved benign exception."""
+        learner = SOCFeedbackLearner(
+            store_path=self._soc_exceptions_path,
+            audit_logger=AuditLogger(self._audit_path),
+        )
+        rule, msg = learner.add_exception(
+            host=host,
+            username=username,
+            image=image,
+            parent_image=parent_image,
+            command_pattern=command_pattern,
+            reason=reason,
+            analyst=analyst,
+            ttl_days=ttl_days,
+            mitre_technique=mitre_technique,
+        )
+        return (rule.to_dict() if rule is not None else None), msg
+
+    def export_dfir_report(
+        self,
+        *,
+        incident_name: str = "GlobalBan-Live-Incident",
+        export_dir: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Skill 7: Export DFIR Timeline (Mermaid), MITRE ATT&CK Navigator v4.5 Layer JSON, and STIX 2.1 IOC Bundle."""
+        alerts, events, _ = self._load_live_records()
+        max_score = max((int(a.get("score", 0)) for a in alerts), default=0)
+        synthetic = self._build_synthetic_windows_events(incident_name, alerts, events)
+        plan = choose_tools(synthetic, risk_score=max_score)
+        return run_dfir_timeline_exporter_skill(
+            events=list(synthetic) + events,
+            incident_name=incident_name,
+            mitre_techniques=plan.mitre_attack,
+            risk_score=max_score or 75,
+            export_dir=export_dir,
+        )
 
     def record_feedback(
         self,
@@ -966,6 +1041,7 @@ class NaturalLanguageAgent:
             raw_events=events,
             baseline_summary=baseline_info,
             knowledge=knowledge,
+            soc_exception_path=self._soc_exceptions_path,
             llm_step_fn=_make_llm_step_for_model(model),
             fallback_llm_step_fns=secondary_fallbacks,
             judge_models=judge_models,
@@ -1701,18 +1777,20 @@ class NaturalLanguageAgent:
                 next_steps="Sử dụng Baseline này làm chuẩn đối chiếu để phát hiện các hành vi first-seen khi giám sát thực tế.",
             )
 
-        # 6. Hỏi về 12 công cụ / chức năng của Agent
+        # 6. Hỏi về 12 công cụ & 7 kỹ năng an ninh mạng của Agent
         if intent == "tools_capabilities":
             tool_names = ", ".join(f"{idx:02d}.{s.name}" for idx, s in enumerate(TOOL_SPECS, 1))
+            skill_names = ", ".join(f"S{idx}:{s.name}" for idx, s in enumerate(SKILL_SPECS, 1))
             return format_five_section_report(
-                severity="INFO (Kiến trúc 12 Allowlisted Tools)",
+                severity=f"INFO (Kiến trúc 12 Allowlisted Tools + {len(SKILL_SPECS)} Cybersecurity Skills)",
                 explanation=(
-                    "Trợ lý AI SOC chỉ được phép lập kế hoạch từ 12 công cụ trong danh sách trắng, "
+                    "Trợ lý AI SOC chỉ được phép lập kế hoạch từ 12 công cụ lõi trong danh sách trắng kết hợp "
+                    f"{len(SKILL_SPECS)} kỹ năng an ninh mạng chuyên sâu nạp động theo ngữ cảnh, "
                     "không bao giờ tự thực thi lệnh từ nội dung log."
                 ),
-                evidence=f"Danh mục công cụ đã đăng ký: {tool_names}.",
-                mitre="Hỗ trợ ánh xạ tự động các nhóm kỹ thuật T1059.001, T1053.005, T1543.003, T1070.001, T1562.002, T1136, T1098, T1046, T1105.",
-                next_steps="Cung cấp sự kiện hoặc đặt câu hỏi điều tra để Agent tự động chọn công cụ phù hợp.",
+                evidence=f"12 công cụ lõi: {tool_names} | {len(SKILL_SPECS)} kỹ năng đã học: {skill_names}.",
+                mitre="Hỗ trợ ánh xạ tự động các nhóm kỹ thuật T1059.001, T1027, T1036, T1053.005, T1071, T1003.001, T1021.002, T1546.003, T1558.003, T1070.001.",
+                next_steps="Cung cấp sự kiện hoặc đặt câu hỏi điều tra để Agent tự động chọn công cụ và skill phù hợp.",
             )
 
         # 7. Hỏi tra cứu kỹ thuật MITRE ATT&CK / PowerShell / LOLBins (RAG)
