@@ -19,6 +19,7 @@ class ToolPlan:
     requires_approval: bool
     reasons: tuple[str, ...]
     behavioral_indicators: tuple[str, ...]
+    skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,13 +331,38 @@ def choose_tools(
         hypotheses.append("suspicious PowerShell or script execution")
         techniques.append("T1059.001")
         reasons.append("script execution indicator observed")
-    if event_ids & {3, 5156, 5157} or "script or utility initiated download" in indicators or any(
+    if event_ids & {3, 22, 5156, 5157} or "script or utility initiated download" in indicators or any(
         token in text for token in ("curl", "invoke-webrequest", "bitsadmin", "nslookup")
     ):
         tools.extend(("behavioral_context_builder", "threat_intelligence_lookup"))
-        hypotheses.append("network discovery or transfer")
-        techniques.append("T1046" if event_ids & {3, 5156, 5157} else "T1105")
+        hypotheses.append("network discovery or C2 communication")
+        if 22 in event_ids:
+            techniques.append("T1071.004")
+        elif event_ids & {3, 5156, 5157}:
+            techniques.append("T1046")
+        else:
+            techniques.append("T1105")
         reasons.append("network activity indicator observed")
+    if event_ids & {10, 4768, 4769}:
+        tools.append("security_event_collector")
+        hypotheses.append("credential access or Kerberos ticket abuse")
+        if 10 in event_ids:
+            techniques.append("T1003.001")
+        if 4769 in event_ids:
+            techniques.append("T1558.003")
+        if 4768 in event_ids:
+            techniques.append("T1558.004")
+        reasons.append("credential-access telemetry observed")
+    if event_ids & {5140, 5145}:
+        tools.append("security_event_collector")
+        hypotheses.append("lateral movement over SMB admin shares")
+        techniques.append("T1021.002")
+        reasons.append("SMB share access event observed")
+    if event_ids & {19, 20, 21}:
+        tools.append("security_event_collector")
+        hypotheses.append("WMI event subscription persistence")
+        techniques.append("T1546.003")
+        reasons.append("WMI persistence event observed")
     if risk_score >= 60:
         tools.extend(("policy_gate", "action_enforcer"))
         reasons.append("abnormal behavior detected; autonomous prevention triggered")
@@ -347,6 +373,9 @@ def choose_tools(
         tools.extend(("policy_gate", "action_enforcer", "audit_rollback_manager"))
         reasons.append("high risk requires controlled response review")
 
+    from globalban.agent.skills import select_relevant_skills
+
+    relevant_skills = select_relevant_skills(observed)
     deduplicated_tools = tuple(dict.fromkeys(tools))
     return ToolPlan(
         attack_hypotheses=tuple(dict.fromkeys(hypotheses)),
@@ -355,4 +384,5 @@ def choose_tools(
         requires_approval=bool({"action_enforcer", "policy_gate"} & set(deduplicated_tools)),
         reasons=tuple(dict.fromkeys(reasons)),
         behavioral_indicators=tuple(dict.fromkeys(indicators)),
+        skills=relevant_skills,
     )

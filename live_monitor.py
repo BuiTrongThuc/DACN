@@ -29,6 +29,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 from globalban.actions.block_ip import IPBlocker
 from globalban.actions.enforcer import ActionEnforcer, AutonomousPreventionResult
+from globalban.agent.skills import SKILL_SPECS
 from globalban.audit.logger import AuditLogger
 from globalban.detection.baseline import BehaviorBaseline
 from globalban.detection.dynamic_sigma import DynamicSigmaEngine
@@ -180,7 +181,9 @@ def main() -> None:
 
     correlator = SequenceCorrelator(window_seconds=300, baseline=baseline)
     dynamic_sigma = DynamicSigmaEngine()
+    recent_benign_events: list[WindowsEvent] = []
     print(f"[{C.GREEN}OK{C.RESET}] Nạp Sigma Động Tự Tiến Hóa: {len(dynamic_sigma.dynamic_rules)} luật từ {dynamic_sigma.rules_path}")
+    print(f"[{C.GREEN}OK{C.RESET}] Nạp {len(SKILL_SPECS)} Kỹ năng AI Agent: {', '.join(s.name for s in SKILL_SPECS)}")
     blocker = IPBlocker(
         command_template=(
             "netsh",
@@ -252,7 +255,13 @@ def main() -> None:
             if ev is None:
                 continue
             cmd_check = (ev.command_line or "")
-            if "GLOBALBAN_INTERNAL_POLL" in cmd_check or "GlobalBan channel unavailable:" in cmd_check or "Get-Date).AddSeconds(-" in cmd_check:
+            if (
+                "GLOBALBAN_INTERNAL_POLL" in cmd_check
+                or "GlobalBan channel unavailable:" in cmd_check
+                or "Get-Date).AddSeconds(-" in cmd_check
+                or "GetBytes($_.ToXml())" in cmd_check
+                or "ToBase64String([Text.Encoding]::UTF8.GetBytes" in cmd_check
+            ):
                 continue
 
             total_events += 1
@@ -294,17 +303,22 @@ def main() -> None:
                     event_ids=(ev.event_id,),
                 )
             elif candidate is not None and candidate.score >= ALERT_THRESHOLD and not dyn_eval["detected"]:
-                # Tự động tiến hóa: sinh luật Sigma Động mới nếu phát hiện hành vi tấn công mới vượt ngưỡng
+                # Tự động tiến hóa có kiểm chứng (Skill 1: sigma_rule_validator backtest trên sự kiện sạch)
                 new_dyn_rule = dynamic_sigma.auto_generate_rule_from_anomaly(
                     case_id=f"live-eid-{ev.event_id}-{int(time.time())}",
                     technique_id="T1059",
                     technique_name=f"Live Anomaly on {ev.host or 'Windows'}",
                     events=[ev],
                     ueba_reasons=candidate.reasons,
+                    baseline_events=recent_benign_events[-200:],
                     persist=True,
                 )
                 if new_dyn_rule is not None:
-                    print(f"  {C.CYAN}[SELF-EVOLVING SIGMA]{C.RESET} Đã tự động sinh & nạp nóng luật mới: {new_dyn_rule.id}")
+                    print(f"  {C.CYAN}[SELF-EVOLVING SIGMA]{C.RESET} Đã kiểm chứng (Skill 1) & nạp nóng luật mới: {new_dyn_rule.id}")
+            elif candidate is None:
+                recent_benign_events.append(ev)
+                if len(recent_benign_events) > 300:
+                    del recent_benign_events[:-300]
 
             if candidate is not None and candidate.score >= ALERT_THRESHOLD:
                 total_alerts += 1

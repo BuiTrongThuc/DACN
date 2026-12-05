@@ -14,6 +14,7 @@ globalban-baseline.json
 globalban-behavior-state.json
 globalban-live-alerts.jsonl
 globalban-chat-feedback.jsonl
+globalban-soc-exceptions.jsonl
 *.evtx
 data/
 

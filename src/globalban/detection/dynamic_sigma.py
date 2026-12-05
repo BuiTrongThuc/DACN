@@ -356,6 +356,8 @@ class DynamicSigmaEngine:
 
     rules_path: Path = field(default_factory=lambda: Path("rules/dynamic_sigma_generated.yml"))
     dynamic_rules: dict[str, DynamicSigmaRule] = field(default_factory=dict)
+    pending_rules: dict[str, DynamicSigmaRule] = field(default_factory=dict)
+    validation_history: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.rules_path = Path(self.rules_path)
@@ -423,8 +425,15 @@ class DynamicSigmaEngine:
         ueba_reasons: list[str] | tuple[str, ...] = (),
         tactic: str = "defense-evasion",
         persist: bool = True,
+        baseline_events: list[Any] | tuple[Any, ...] = (),
+        validate: bool = True,
+        max_allowed_fpr: float = 0.0,
     ) -> DynamicSigmaRule | None:
-        """Tự động sinh một luật Sigma YAML mới từ ca tấn công mà UEBA + ReAct bắt được nhưng Sigma Tĩnh bỏ sót."""
+        """Tự động sinh một luật Sigma YAML mới từ ca tấn công mà UEBA + ReAct bắt được nhưng Sigma Tĩnh bỏ sót.
+
+        Tích hợp Skill 1 (``sigma_rule_validator``) để backtest trên tập baseline sạch và chống Rule Poisoning
+        trước khi nạp nóng vào bộ nhớ.
+        """
         if not events:
             return None
 
@@ -497,6 +506,26 @@ class DynamicSigmaEngine:
                 f"sau khi Sigma Tĩnh bỏ sót. Bằng chứng UEBA: {reason_summary}"
             ),
         )
+
+        # Skill 1: Sigma Rule Backtesting & Anti-Poisoning Validation before hot-reload
+        if validate:
+            from globalban.agent.skills.sigma_rule_validator import validate_dynamic_sigma_rule
+
+            report = validate_dynamic_sigma_rule(
+                rule,
+                baseline_events=baseline_events,
+                existing_rules=self.dynamic_rules,
+                attack_events=events,
+                max_allowed_fpr=max_allowed_fpr,
+            )
+            self.validation_history.append(report.to_dict())
+            if report.tightened_rule is not None:
+                rule = report.tightened_rule
+            if not report.approved_for_hot_reload:
+                if report.status == "pending_human_review":
+                    self.pending_rules[rule.id] = rule
+                return None
+
         self.dynamic_rules[rule.id] = rule
         if persist:
             self.save_yaml_rules()
