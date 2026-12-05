@@ -18,7 +18,10 @@ policy:
   allowlist:
   - 127.0.0.1
   - ::1
-  block_private_addresses: true
+  - 192.168.17.1
+  - 192.168.17.2
+  - 192.168.18.1
+  block_private_addresses: false
 actions:
   dry_run: true
   firewall_command:
@@ -60,3 +63,9 @@ hardware:
   - qwen2.5-coder:3b-instruct
 notifications:
   whatsapp_enabled: false
+remote_ingest:
+  enabled: true
+  bind_host: 0.0.0.0
+  port: 8765
+  auth_token: globalban-lab-2026
+  block_remote_agent_ip: true

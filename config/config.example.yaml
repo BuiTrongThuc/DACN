@@ -71,3 +71,13 @@ hardware:
 
 notifications:
   whatsapp_enabled: false
+
+remote_ingest:
+  # Enable to receive real-time Windows Event XML from a remote VMware Red Team VM.
+  # For VMware private IPs (e.g. 192.168.x.x), also set policy.block_private_addresses: false
+  # and add your host VMnet IP + gateway to policy.allowlist.
+  enabled: false
+  bind_host: 0.0.0.0
+  port: 8765
+  auth_token: ""
+  block_remote_agent_ip: true

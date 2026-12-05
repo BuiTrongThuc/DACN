@@ -1679,8 +1679,11 @@ class GlobalBanApp:
                   command=self._refresh_live_view,
                   bg=palette["panel_alt"], fg=palette["text"], relief="flat",
                   padx=10, pady=5).pack(side="left", padx=(6, 0))
-        tk.Label(header, text="AI Agent tự động phát hiện hành vi bất thường, tự động ngăn chặn tức thì và hiển thị vị trí (Host / User / EventID / Tiến trình)",
+        tk.Label(header, text="AI Agent tự động phát hiện hành vi bất thường (Local + VMware Red Team HTTP Ingest), tự động ngăn chặn tức thì và hiển thị vị trí (Host / IP / User / EventID)",
                  fg=palette["muted"], bg=palette["bg"], font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 0))
+        self._live_remote_info_var = tk.StringVar(value=self._format_remote_ingest_banner())
+        tk.Label(header, textvariable=self._live_remote_info_var,
+                 fg=palette["cyan"], bg=palette["bg"], font=("Consolas", 8, "bold")).pack(anchor="w", pady=(2, 0))
         # Cards thống kê
         cards_frame = tk.Frame(window, bg=palette["bg"])
         cards_frame.pack(fill="x", pady=(0, 14))
@@ -1887,6 +1890,22 @@ class GlobalBanApp:
         except Exception:
             pass
 
+    def _format_remote_ingest_banner(self) -> str:
+        try:
+            from globalban.ingestion.remote_server import detect_host_ipv4_addresses
+
+            cfg = load_config(self._resolve_config_path())
+            if not cfg.remote_ingest.enabled:
+                return "VMware Bridge: Đang tắt (bật remote_ingest.enabled: true trong config.yaml để nhận log từ VMware)"
+            ips = detect_host_ipv4_addresses()
+            host_ip = ips[0] if ips else "127.0.0.1"
+            return (
+                f"VMware Bridge (HTTP Ingest): http://{host_ip}:{cfg.remote_ingest.port}/api/v1/ingest/xml"
+                f"  |  Allow Private Block: {'BẬT' if not cfg.policy.block_private_addresses else 'TẮT'}"
+            )
+        except Exception:
+            return "VMware Bridge (HTTP Ingest): Cổng 8765 (xem config/config.yaml)"
+
     def _start_live_monitor(self) -> None:
         import subprocess as _sp
         import sys as _sys
@@ -1896,14 +1915,20 @@ class GlobalBanApp:
             messagebox.showerror("Live Monitor",
                                  f"Khong tim thay live_monitor.py tai:\n{monitor_script}")
             return
+        cmd = [_sys.executable, str(monitor_script), "--config", str(self._resolve_config_path())]
+        if self._live_mode.get():
+            cmd.append("--live")
         try:
             _sp.Popen(
-                [_sys.executable, str(monitor_script)],
+                cmd,
                 cwd=str(monitor_script.parent),
                 creationflags=getattr(_sp, "CREATE_NEW_CONSOLE", 0),
             )
             if hasattr(self, "_live_monitor_status") and self._live_monitor_status is not None:
-                self._live_monitor_status.set("DANG CHAY")
+                mode_tag = "DANG CHAY (LIVE + VMWARE)" if self._live_mode.get() else "DANG CHAY (SAFE + VMWARE)"
+                self._live_monitor_status.set(mode_tag)
+            if hasattr(self, "_live_remote_info_var") and self._live_remote_info_var is not None:
+                self._live_remote_info_var.set(self._format_remote_ingest_banner())
         except OSError as exc:
             messagebox.showerror("Live Monitor", f"Khong the khoi dong: {exc}")
 

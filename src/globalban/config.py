@@ -121,6 +121,15 @@ class NotificationsConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class RemoteIngestConfig:
+    enabled: bool = False
+    bind_host: str = "0.0.0.0"
+    port: int = 8765
+    auth_token: str = ""
+    block_remote_agent_ip: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     ingestion: IngestionConfig = field(default_factory=IngestionConfig)
     detection: DetectionConfig = field(default_factory=DetectionConfig)
@@ -130,6 +139,7 @@ class AppConfig:
     ai: AIConfig = field(default_factory=AIConfig)
     hardware: HardwareConfig = field(default_factory=HardwareConfig)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
+    remote_ingest: RemoteIngestConfig = field(default_factory=RemoteIngestConfig)
 
 
 def _section(data: dict[str, Any], name: str) -> dict[str, Any]:
@@ -155,6 +165,7 @@ def load_config(path: str | Path) -> AppConfig:
     ai = _section(data, "ai")
     hardware = _section(data, "hardware")
     notifications = _section(data, "notifications")
+    remote_ingest = _section(data, "remote_ingest")
 
     config = AppConfig(
         ingestion=IngestionConfig(
@@ -264,11 +275,29 @@ def load_config(path: str | Path) -> AppConfig:
                 "notifications.whatsapp_enabled",
             )
         ),
+        remote_ingest=RemoteIngestConfig(
+            enabled=_bool_value(
+                remote_ingest.get("enabled", False),
+                "remote_ingest.enabled",
+            ),
+            bind_host=str(remote_ingest.get("bind_host", "0.0.0.0")),
+            port=int(remote_ingest.get("port", 8765)),
+            auth_token=str(
+                remote_ingest.get("auth_token")
+                or os.getenv("GLOBALBAN_INGEST_TOKEN", "")
+            ),
+            block_remote_agent_ip=_bool_value(
+                remote_ingest.get("block_remote_agent_ip", True),
+                "remote_ingest.block_remote_agent_ip",
+            ),
+        ),
     )
     if config.ingestion.poll_interval_seconds <= 0:
         raise ValueError("ingestion.poll_interval_seconds must be greater than zero")
     if config.ingestion.source not in {"file", "windows_event_log"}:
         raise ValueError("ingestion.source must be 'file' or 'windows_event_log'")
+    if not 1 <= config.remote_ingest.port <= 65535:
+        raise ValueError("remote_ingest.port must be between 1 and 65535")
     if config.detection.window_seconds <= 0:
         raise ValueError("detection.window_seconds must be greater than zero")
     if config.detection.failed_attempt_threshold <= 0:
