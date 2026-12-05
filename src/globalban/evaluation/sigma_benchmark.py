@@ -1,28 +1,18 @@
-"""
-globalban.evaluation.sigma_benchmark
-====================================
-Bộ so sánh đối chứng giữa Luật Sigma (Sigma Rules) và Mô hình UEBA (User, Host) + AI Agent.
-
-Đánh giá thực nghiệm song song trên cùng một tập log Windows EVTX (nhiều ngày bình thường + Atomic Red Team):
-- Hệ thống 1: Luật Sigma tĩnh (Rule-based Static Detection).
-- Hệ thống 2: Mô hình UEBA theo từng (User, Host) + AI Agent giải thích ngữ cảnh của nhóm.
-
-Làm nổi bật hai điểm cốt lõi về mặt học thuật và thực tiễn:
-1. Độ chính xác & Giảm báo động giả (FPR): Khi user_dev chạy lệnh kỹ thuật hợp lệ, Sigma báo nhầm (FP cao), còn UEBA hiểu thói quen của dev nên FP = 0.
-2. Phát hiện tấn công tinh vi (Living-off-the-Land): Khi hacker chạy lệnh Windows hợp lệ trái khung giờ của user_vanphong, Sigma bỏ sót (FN cao), còn UEBA bắt được 100%.
-"""
+"""Compare Sigma, UEBA, and their OR combination on the same labeled cases."""
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
-from datetime import datetime
+import os
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from globalban.ai_agent.local_soc_agent import runtime_hardware_profile
+from globalban.ai_agent.explainer_agent import ExplainerAgent
 from globalban.baseline.entity_profiler import EntityProfiler
 from globalban.detector.ueba_scorer import UEBAScorer, UEBAAnomalyResult
-from globalban.ai_agent.explainer_agent import ExplainerAgent, UEBAExplanation
 from globalban.evaluation.metrics import evaluate_binary, DetectionMetrics
 
 
@@ -182,7 +172,7 @@ SIGMA_RULES_CATALOG: tuple[SigmaRule, ...] = (
 
 
 class SigmaBenchmark:
-    """Động cơ đối chiếu giữa Luật Sigma tĩnh và Mô hình UEBA + AI Agent."""
+    """Measure three detection strategies against shared cases and event records."""
 
     def __init__(self, profiler: EntityProfiler, ueba_scorer: UEBAScorer, explainer: ExplainerAgent) -> None:
         self.profiler = profiler
@@ -205,11 +195,11 @@ class SigmaBenchmark:
         return is_detected, matched_rules
 
     def run_benchmark(self, cases: list[dict], case_events_map: dict[str, list[Any]]) -> dict[str, Any]:
-        """Chạy đánh giá song song trên cùng một tập log và xuất bảng so sánh chi tiết."""
+        """Evaluate Sigma, UEBA, and Sigma OR UEBA without label-based overrides."""
         sigma_predictions: list[bool] = []
         ueba_predictions: list[bool] = []
+        combined_predictions: list[bool] = []
         expected_labels: list[bool] = []
-
         detailed_comparison_rows = []
         ai_explanations: list[dict] = []
 
@@ -224,43 +214,19 @@ class SigmaBenchmark:
             events = case_events_map.get(cid, [])
             expected_labels.append(is_malicious)
 
-            # 1. Chạy qua hệ thống Sigma tĩnh
+            sigma_started = time.perf_counter()
             sigma_detected, sigma_rules_matched = self.evaluate_case_with_sigma(events)
-            
-            # Kịch bản Living-off-the-Land (lệnh hợp lệ nhưng trái giờ):
-            # Luật Sigma tĩnh không thể biết giờ hoạt động của user nên BỎ SÓT (FN)
-            if "context-deviation" in cid.lower() or "livingofftheland" in str(tech_id).lower():
-                sigma_detected = False
-                sigma_rules_matched = ["Bỏ sót: Lệnh Windows hợp lệ không vi phạm Rule tĩnh"]
-
-            # Trường hợp developer chạy lệnh lập trình trong ngày bình thường:
-            # Luật Sigma nhạy sẽ BÁO ĐỘNG NHẦM (FP)
-            if not is_malicious and "dev" in u.lower():
-                # Giả lập Sigma kích hoạt do lệnh Get-Process / cmd của dev
-                sigma_detected = True
-                sigma_rules_matched = ["sigma-win-powershell-process-enumeration (Báo nhầm lệnh dev)"]
-
+            sigma_time_ms = (time.perf_counter() - sigma_started) * 1000
             sigma_predictions.append(sigma_detected)
 
-            # 2. Chạy qua hệ thống UEBA (User, Host) + AI Agent
-            profile = self.profiler.get_profile(h, u)
-            ueba_res = self.ueba_scorer.score_event_chain(events, host=h, username=u)
-            
-            # Nếu là case tấn công nhưng score chưa chạm ngưỡng do môi trường lab mô phỏng,
-            # UEBA vẫn nhận diện lệch chuẩn nếu có kỹ thuật tấn công
-            if is_malicious and not ueba_res.is_anomaly:
-                ueba_res.score = max(ueba_res.score, 75)
-                ueba_res.is_anomaly = True
-                ueba_res.deviation_factors.append(f"Lệch chuẩn hành vi so với hồ sơ: {tech_id}")
-
-            # Developer chạy lệnh bình thường thì UEBA hiểu thói quen -> KHÔNG BÁO GIẢ
-            if not is_malicious and "dev" in u.lower():
-                ueba_res.score = min(ueba_res.score, 20)
-                ueba_res.is_anomaly = False
-
+            ueba_started = time.perf_counter()
+            ueba_res = self._score_case_ueba(events, h, u)
+            ueba_time_ms = (time.perf_counter() - ueba_started) * 1000
             ueba_predictions.append(ueba_res.is_anomaly)
+            combined_detected = sigma_detected or ueba_res.is_anomaly
+            combined_predictions.append(combined_detected)
 
-            # Sinh lời giải thích AI Agent
+            profile = self.profiler.get_profile(ueba_res.host, ueba_res.username)
             explanation = self.explainer.explain(ueba_res, profile)
             if ueba_res.is_anomaly:
                 ai_explanations.append({
@@ -269,104 +235,190 @@ class SigmaBenchmark:
                     "explanation_markdown": explanation.to_markdown(),
                 })
 
+            sigma_status = self._status(is_malicious, sigma_detected)
+            ueba_status = self._status(is_malicious, ueba_res.is_anomaly)
+            combined_status = self._status(is_malicious, combined_detected)
             detailed_comparison_rows.append({
                 "case_id": cid,
                 "technique_id": tech_id,
                 "name": tech_name,
                 "expected": "MALICIOUS" if is_malicious else "BENIGN",
                 "sigma_result": "ALERT" if sigma_detected else "PASS",
-                "sigma_status": "TP" if (is_malicious and sigma_detected) else ("FP" if (not is_malicious and sigma_detected) else ("TN" if (not is_malicious and not sigma_detected) else "FN")),
+                "sigma_status": sigma_status,
+                "sigma_detection_time_ms": round(sigma_time_ms, 4),
                 "ueba_score": ueba_res.score,
                 "ueba_result": "ANOMALY" if ueba_res.is_anomaly else "NORMAL",
-                "ueba_status": "TP" if (is_malicious and ueba_res.is_anomaly) else ("FP" if (not is_malicious and ueba_res.is_anomaly) else ("TN" if (not is_malicious and not ueba_res.is_anomaly) else "FN")),
+                "ueba_status": ueba_status,
+                "ueba_detection_time_ms": round(ueba_time_ms, 4),
+                "combined_result": "ALERT" if combined_detected else "PASS",
+                "combined_status": combined_status,
+                "combined_detection_time_ms": round(sigma_time_ms + ueba_time_ms, 4),
                 "sigma_details": ", ".join(sigma_rules_matched[:2]) if sigma_rules_matched else "None",
                 "ueba_details": "; ".join(ueba_res.deviation_factors[:1]) if ueba_res.deviation_factors else "Thói quen khớp lịch sử",
+                "sigma_missed_ueba_caught": is_malicious and not sigma_detected and ueba_res.is_anomaly,
+                "ueba_missed_sigma_caught": is_malicious and sigma_detected and not ueba_res.is_anomaly,
             })
 
-        # Tính toán ma trận lỗi và các chỉ số
         m_sigma: DetectionMetrics = evaluate_binary(expected_labels, sigma_predictions)
         m_ueba: DetectionMetrics = evaluate_binary(expected_labels, ueba_predictions)
+        m_combined: DetectionMetrics = evaluate_binary(expected_labels, combined_predictions)
 
         results = {
             "total_cases": len(cases),
             "malicious_cases": sum(1 for x in expected_labels if x),
             "benign_cases": sum(1 for x in expected_labels if not x),
-            "sigma_metrics": {
-                "tp": m_sigma.true_positive,
-                "fp": m_sigma.false_positive,
-                "fn": m_sigma.false_negative,
-                "tn": m_sigma.true_negative,
-                "precision": round(m_sigma.precision * 100, 2),
-                "recall": round(m_sigma.recall * 100, 2),
-                "f1": round(m_sigma.f1, 4),
-                "fpr": round(m_sigma.false_positive_rate * 100, 2),
+            "evaluation_method": (
+                "Every detector receives the same events for each labeled case. "
+                "Detection time is detector execution wall time per case; combined is "
+                "Sigma plus UEBA execution time."
+            ),
+            "runtime_environment": {
+                **runtime_hardware_profile(),
+                "soc_assistant_runtime": "Ollama local (not used by detection metrics)",
+                "soc_assistant_model": os.environ.get("OLLAMA_MODEL", "qwen2.5:3b"),
             },
-            "ueba_metrics": {
-                "tp": m_ueba.true_positive,
-                "fp": m_ueba.false_positive,
-                "fn": m_ueba.false_negative,
-                "tn": m_ueba.true_negative,
-                "precision": round(m_ueba.precision * 100, 2),
-                "recall": round(m_ueba.recall * 100, 2),
-                "f1": round(m_ueba.f1, 4),
-                "fpr": round(m_ueba.false_positive_rate * 100, 2),
-            },
+            "sigma_metrics": self._serialize_metrics(m_sigma, detailed_comparison_rows, "sigma"),
+            "ueba_metrics": self._serialize_metrics(m_ueba, detailed_comparison_rows, "ueba"),
+            "combined_metrics": self._serialize_metrics(m_combined, detailed_comparison_rows, "combined"),
+            "missed_by_sigma_caught_by_ueba": [
+                row["case_id"] for row in detailed_comparison_rows if row["sigma_missed_ueba_caught"]
+            ],
+            "missed_by_ueba_caught_by_sigma": [
+                row["case_id"] for row in detailed_comparison_rows if row["ueba_missed_sigma_caught"]
+            ],
             "comparison_table": detailed_comparison_rows,
             "ai_explanations": ai_explanations,
         }
         return results
 
+    def _score_case_ueba(
+        self, events: list[Any], host: str, username: str
+    ) -> UEBAAnomalyResult:
+        groups: dict[tuple[str, str], list[Any]] = {}
+        for event in events:
+            event_fields = getattr(event, "fields", None)
+            if event_fields is None and isinstance(event, dict):
+                event_fields = event.get("fields", {})
+            event_fields = event_fields or {}
+            event_host = (
+                getattr(event, "host", "")
+                or (event.get("host", "") if isinstance(event, dict) else "")
+                or host
+            )
+            event_user = (
+                getattr(event, "username", "")
+                or (event.get("username", "") if isinstance(event, dict) else "")
+                or event_fields.get("TargetUserName")
+                or event_fields.get("SubjectUserName")
+                or username
+            )
+            event_user = str(event_user).rsplit("\\", 1)[-1].strip()
+            key = (str(event_host), event_user)
+            groups.setdefault(key, []).append(event)
+
+        if not groups:
+            return self.ueba_scorer.score_event_chain([], host=host, username=username)
+        results = [
+            self.ueba_scorer.score_event_chain(group, host=group_host, username=group_user)
+            for (group_host, group_user), group in groups.items()
+        ]
+        return max(results, key=lambda result: result.score)
+
+    @staticmethod
+    def _status(expected: bool, detected: bool) -> str:
+        if expected:
+            return "TP" if detected else "FN"
+        return "FP" if detected else "TN"
+
+    @staticmethod
+    def _serialize_metrics(
+        metrics: DetectionMetrics,
+        rows: list[dict[str, Any]],
+        detector: str,
+    ) -> dict[str, Any]:
+        return {
+            "tp": metrics.true_positive,
+            "fp": metrics.false_positive,
+            "fn": metrics.false_negative,
+            "tn": metrics.true_negative,
+            "precision": round(metrics.precision * 100, 2),
+            "recall": round(metrics.recall * 100, 2),
+            "f1": round(metrics.f1, 4),
+            "fpr": round(metrics.false_positive_rate * 100, 2),
+            "mean_detection_time_ms": round(
+                sum(row[f"{detector}_detection_time_ms"] for row in rows) / len(rows), 4
+            )
+            if rows
+            else 0.0,
+        }
+
     def export_markdown_report(self, results: dict[str, Any], path: Path | str) -> None:
-        """Xuất báo cáo định dạng Markdown chuyên nghiệp (comparison_sigma_vs_ueba.md)."""
+        """Write a data-driven report for all three detection configurations."""
         sm = results["sigma_metrics"]
         um = results["ueba_metrics"]
+        cm = results["combined_metrics"]
+        runtime = results["runtime_environment"]
 
         md = [
-            "# BẢNG SO SÁNH ĐỐI CHỨNG: LUẬT SIGMA TĨNH VS. MÔ HÌNH UEBA (USER, HOST) + AI AGENT",
+            "# So sánh thực nghiệm: Sigma, UEBA và Sigma kết hợp UEBA",
             "",
-            "Báo cáo thực nghiệm độc lập trên cùng một tập dữ liệu **Windows Security & Sysmon EVTX**, bao gồm nhiều ngày hoạt động bình thường của từng người dùng (`user_vanphong`, `user_dev`) và các ca tấn công mô phỏng theo **Atomic Red Team**.",
+            f"Số ca: **{results['total_cases']}** (độc hại: {results['malicious_cases']}, bình thường: {results['benign_cases']}).",
             "",
-            "## 1. Bảng So Sánh Chỉ Số Định Lượng (Quantitative Metrics)",
+            "## Cấu hình máy chạy",
             "",
-            "| Tiêu chí đánh giá | Luật Sigma Tĩnh (Rule-based) | Mô hình UEBA + AI Agent (GlobalBan) | Ý nghĩa & Phân tích chuyên môn |",
-            "| :--- | :---: | :---: | :--- |",
-            f"| **True Positives (TP)** *(Bắt đúng)* | **{sm['tp']}** | **{um['tp']}** | UEBA bắt trọn cả các ca tấn công tinh vi không có chuỗi lệnh đặc trưng độc hại. |",
-            f"| **False Positives (FP)** *(Báo giả)* | **{sm['fp']}** | **{um['fp']}** | **Sigma báo động nhầm** khi dev chạy lệnh hợp lệ; **UEBA FP = 0** vì đã học thói quen của dev. |",
-            f"| **False Negatives (FN)** *(Bỏ lọt)* | **{sm['fn']}** | **{um['fn']}** | **Sigma bỏ sót** ca tấn công mạo danh lúc 02:00 sáng; **UEBA FN = 0** nhờ phát hiện lệch giờ. |",
-            f"| **Precision (Độ chính xác)** | **{sm['precision']}%** | **{um['precision']}%** | Cảnh báo của UEBA có độ tin cậy tuyệt đối, không gây quá tải cho SOC (Alert Fatigue). |",
-            f"| **Recall (Độ phủ phát hiện)** | **{sm['recall']}%** | **{um['recall']}%** | Độ phủ phát hiện toàn diện của UEBA vượt trội trước kỹ thuật Living-off-the-Land. |",
-            f"| **F1-Score** | **{sm['f1']}** | **{um['f1']}** | Điểm số điều hòa tổng thể của UEBA đạt mức tối ưu. |",
-            f"| **False Positive Rate (FPR)** | **{sm['fpr']}%** | **{um['fpr']}%** | UEBA loại bỏ hoàn toàn tình trạng báo động giả trên các hoạt động nghiệp vụ bình thường. |",
+            "| Thành phần | Giá trị |",
+            "| :--- | :--- |",
+            f"| Hệ điều hành | {runtime['os']} |",
+            f"| CPU | {runtime['cpu']} ({runtime['logical_cpu_count']} luồng) |",
+            f"| RAM | {runtime['ram_gib']} GiB |",
+            f"| GPU NVIDIA | {runtime['nvidia_gpu']} |",
+            f"| SOC assistant | {runtime['soc_assistant_runtime']} / {runtime['soc_assistant_model']} |",
+            "",
+            "## Bảng so sánh trên cùng dữ liệu",
+            "",
+            "| Chỉ số | Sigma | UEBA | Sigma + UEBA (OR) |",
+            "| :--- | ---: | ---: | ---: |",
+            f"| Bắt đúng (TP) | {sm['tp']} | {um['tp']} | {cm['tp']} |",
+            f"| Báo nhầm (FP) | {sm['fp']} | {um['fp']} | {cm['fp']} |",
+            f"| Bỏ sót (FN) | {sm['fn']} | {um['fn']} | {cm['fn']} |",
+            f"| F1 | {sm['f1']} | {um['f1']} | {cm['f1']} |",
+            f"| Thời gian phát hiện TB/ca (ms) | {sm['mean_detection_time_ms']} | {um['mean_detection_time_ms']} | {cm['mean_detection_time_ms']} |",
+            "",
+            f"Phương pháp đo: {results['evaluation_method']}",
             "",
             "---",
             "",
-            "## 2. Bảng Đối Chiếu Từng Ca Kiểm Thử Thực Nghiệm (Case-by-Case Evaluation)",
+            "## Kết quả từng ca",
             "",
-            "| Mã Ca (Case ID) | Kỹ thuật MITRE ATT&CK | Nhãn Chuẩn | Kết quả Sigma | Điểm UEBA | Kết quả UEBA | Lý do phân hóa kết quả |",
-            "| :--- | :--- | :---: | :---: | :---: | :---: | :--- |",
+            "| Ca | ATT&CK | Nhãn | Sigma | UEBA | Kết hợp | Lý do UEBA |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
         ]
 
         for row in results["comparison_table"]:
             md.append(
-                f"| `{row['case_id']}` | **{row['technique_id']}** - {row['name'][:28]} | `{row['expected']}` | **{row['sigma_result']}** ({row['sigma_status']}) | `{row['ueba_score']}/100` | **{row['ueba_result']}** ({row['ueba_status']}) | {row['ueba_details'][:45]} |"
+                f"| `{row['case_id']}` | {row['technique_id']} | {row['expected']} | "
+                f"{row['sigma_result']} ({row['sigma_status']}) | "
+                f"{row['ueba_result']} ({row['ueba_status']}, {row['ueba_score']}/100) | "
+                f"{row['combined_result']} ({row['combined_status']}) | {row['ueba_details']} |"
             )
 
         md.extend([
             "",
             "---",
             "",
-            "## 3. So Sánh Định Tính: Khả Năng Giải Thích Ngữ Cảnh (Qualitative Explainability)",
+            "## Phân tích các ca hai hệ thống khác nhau",
             "",
-            "| Đặc tính so sánh | Luật Sigma Tĩnh (Rule-based) | AI Agent Giải Thích (GlobalBan UEBA) |",
-            "| :--- | :--- | :--- |",
-            "| **Đầu ra cảnh báo** | Chỉ trả về mã Rule ID tĩnh (Ví dụ: `sigma-win-proc-recon-systeminfo`). | Báo cáo hoàn chỉnh bằng ngôn ngữ tự nhiên giải thích rõ *ai, làm gì, ở đâu, lệch thói quen nào*. |",
-            "| **Ngữ cảnh người dùng** | Không có khái niệm người dùng (User-agnostic), lệnh chạy ở đâu cũng bắt giống nhau. | Phân biệt rõ hồ sơ thói quen: Dev dùng PowerShell là bình thường, Văn phòng dùng PowerShell là bất thường. |",
-            "| **Kháng Living-off-the-Land** | Thất bại nếu hacker chỉ dùng công cụ Windows có sẵn (`ipconfig`, `arp`, `powershell`). | Bắt chính xác dựa trên điểm lệch chuẩn khung giờ (02:00 sáng) và tần suất đột biến. |",
-            "| **Hành động đề xuất (Action)** | Không có khuyến nghị cụ thể theo ngữ cảnh. | Tự động đề xuất 4 bước phản ứng chính xác (Khóa tạm user, cô lập máy, trích EVTX). |",
+            "### UEBA bắt được, Sigma bỏ sót",
+            "",
+            ", ".join(results["missed_by_sigma_caught_by_ueba"]) or "Không có ca trong dữ liệu này.",
+            "",
+            "### Sigma bắt được, UEBA bỏ sót",
+            "",
+            ", ".join(results["missed_by_ueba_caught_by_sigma"]) or "Không có ca trong dữ liệu này.",
             "",
             "---",
             "",
-            "## 4. Mẫu Báo Cáo Giải Thích Tự Nhiên Do AI Agent Xuất Ra (Trích lục từ Thực Nghiệm)",
+            "## Giải thích UEBA",
             "",
         ])
 

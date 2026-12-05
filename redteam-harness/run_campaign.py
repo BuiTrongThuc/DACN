@@ -14,6 +14,7 @@ import argparse
 import base64
 import csv
 import hashlib
+import ipaddress
 import json
 import os
 import shutil
@@ -24,13 +25,22 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
 
-ROOT_DIR = Path(r"C:\redteam-harness\artifacts")
+ROOT_DIR = Path(__file__).resolve().parent / "artifacts"
+LAB_TARGET_NETWORK = ipaddress.ip_network("192.168.52.0/24")
 CHANNELS = {
     "Security": "Security.evtx",
     "Microsoft-Windows-PowerShell/Operational": "PowerShell.evtx",
     "Microsoft-Windows-Sysmon/Operational": "Sysmon.evtx",
     "Microsoft-Windows-Windows Defender/Operational": "Defender.evtx",
 }
+
+
+def is_allowed_target_ip(value: str) -> bool:
+    try:
+        target = ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return target == ipaddress.ip_address("127.0.0.1") or target in LAB_TARGET_NETWORK
 
 
 def utc_now() -> str:
@@ -378,13 +388,13 @@ def case_context_deviation_off_hours() -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="GlobalBan MITRE ATT&CK Real Telemetry Red Team Harness (24 Scenarios)")
-    parser.add_argument("--target-ip", default="192.168.17.1", help="IP máy mục tiêu Blue Team (VMware NAT)")
+    parser.add_argument("--target-ip", default="192.168.52.136", help="IP máy mục tiêu Blue Team trong lab 192.168.52.0/24")
     parser.add_argument("--approved", action="store_true", required=True, help="Xác nhận phê duyệt chạy trong Lab")
     parser.add_argument("--cooldown", type=int, default=4, help="Thời gian giãn cách giữa các ca kiểm thử (giây)")
     args = parser.parse_args()
 
-    if not (args.target_ip.startswith("192.168.") or args.target_ip == "127.0.0.1"):
-        raise SystemExit("[ABORT] Safe-guard: Chỉ cho phép chạy trong dải mạng VMware NAT 192.168.x.x hoặc 127.0.0.1!")
+    if not is_allowed_target_ip(args.target_ip):
+        raise SystemExit("[ABORT] Safe-guard: Chỉ cho phép IP trong lab 192.168.52.0/24 hoặc 127.0.0.1!")
 
     host = socket.gethostname()
     user = os.getenv("USERNAME", "lab-user")

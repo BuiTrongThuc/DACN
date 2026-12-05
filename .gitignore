@@ -21,5 +21,12 @@ metadata/environment.json
 *.7z
 *.rar
 .env
+.env.*
+!.env.example
+secrets/
+certs/
+*.key
+*.token
+token.txt
 
 

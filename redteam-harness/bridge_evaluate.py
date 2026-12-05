@@ -8,30 +8,32 @@ from __future__ import annotations
 
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 # Đảm bảo import được module globalban từ thư mục src của dự án DACN
-for _extra_path in [
-    Path(__file__).resolve().parent / "src",
-    Path(r"C:\attack-globalban\src"),
-    Path(r"C:\DACN\src"),
-    Path(r"C:\Users\PC1\globalban\src"),
-]:
-    if _extra_path.exists() and str(_extra_path) not in sys.path:
-        sys.path.insert(0, str(_extra_path))
+SOURCE_DIR = Path(__file__).resolve().parents[1] / "src"
+if str(SOURCE_DIR) not in sys.path:
+    sys.path.insert(0, str(SOURCE_DIR))
 
 from globalban.baseline.entity_profiler import EntityProfiler
 from globalban.detector.ueba_scorer import UEBAScorer
 from globalban.ai_agent.explainer_agent import ExplainerAgent
 from globalban.evaluation.sigma_benchmark import SigmaBenchmark
 from globalban.ingestion.evtx import read_evtx_events
-try:
-    from globalban.ingestion.parser import parse_windows_security_event
-except ImportError:
-    parse_windows_security_event = None
 
-ARTIFACTS_DIR = Path(r"C:\redteam-harness\artifacts")
+LOCAL_ARTIFACTS_DIR = Path(__file__).resolve().parent / "artifacts"
+LEGACY_ARTIFACTS_DIR = Path(r"C:\redteam-harness\artifacts")
+ARTIFACTS_DIR = next(
+    (
+        candidate
+        for candidate in (LOCAL_ARTIFACTS_DIR, LEGACY_ARTIFACTS_DIR)
+        if candidate.is_dir() and next(candidate.rglob("*.evtx"), None) is not None
+    ),
+    LOCAL_ARTIFACTS_DIR,
+)
 
 
 def parse_utc(ts: str) -> datetime:
@@ -62,31 +64,16 @@ def resolve_case_dir(case: dict) -> Path:
 
 def load_case_events(case_dir: Path, start: datetime, end: datetime) -> list:
     """Đọc và chuyển đổi toàn bộ bản ghi EVTX thành đối tượng WindowsEvent trong khung thời gian."""
-    events = []
-    if not case_dir.exists():
-        return events
-
-    for evtx_file in sorted(case_dir.glob("*.evtx")):
-        try:
-            records = read_evtx_events(evtx_file)
-        except Exception:
-            continue
-        for raw in records:
-            if hasattr(raw, "timestamp"):
-                ev = raw
-            elif isinstance(raw, str) and parse_windows_security_event is not None:
-                ev = parse_windows_security_event(raw)
-            else:
-                ev = None
-            if ev and hasattr(ev, "timestamp"):
-                ev_ts = ev.timestamp
-                if start.tzinfo and not ev_ts.tzinfo:
-                    ev_ts = ev_ts.replace(tzinfo=timezone.utc)
-                elif not start.tzinfo and ev_ts.tzinfo:
-                    ev_ts = ev_ts.astimezone().replace(tzinfo=None)
-                if start <= ev_ts <= end:
-                    events.append(ev)
-
+    if not case_dir.is_dir():
+        raise FileNotFoundError(f"Case event directory does not exist: {case_dir}")
+    evtx_files = sorted(case_dir.glob("*.evtx"))
+    if not evtx_files:
+        raise FileNotFoundError(f"No EVTX files found for case: {case_dir}")
+    events = [
+        event
+        for evtx_file in evtx_files
+        for event in read_evtx_events(evtx_file, start, end)
+    ]
     events.sort(key=lambda e: e.timestamp)
     return events
 
@@ -99,20 +86,21 @@ def main() -> None:
     if not gt_file.exists() and not cases_file.exists():
         raise SystemExit(f"[LỖI] Không tìm thấy Ground-Truth tại: {gt_file} hoặc {cases_file}")
 
-    cases: list[dict] = []
-    if gt_file.exists():
-        try:
-            cases = json.loads(gt_file.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-
-    if not cases and cases_file.exists():
+    cases_by_id: dict[str, dict] = {}
+    if cases_file.exists():
         for line in cases_file.read_text(encoding="utf-8").splitlines():
             if line.strip():
-                cases.append(json.loads(line))
+                case = json.loads(line)
+                cases_by_id[case["case_id"]] = case
+    if gt_file.exists():
+        for case in json.loads(gt_file.read_text(encoding="utf-8")):
+            cases_by_id.setdefault(case["case_id"], {}).update(case)
+    cases = list(cases_by_id.values())
+    if not cases:
+        raise SystemExit(f"[LỖI] Ground-Truth không chứa ca nào tại: {gt_file} hoặc {cases_file}")
 
     print("=" * 115)
-    print(" GLOBALBAN BLUE TEAM - CẦU NỐI ĐÁNH GIÁ UEBA (USER, HOST) VS. LUẬT SIGMA TRÊN EVTX THẬT")
+    print(" GLOBALBAN BLUE TEAM - ĐỐI CHIẾU SIGMA, UEBA VÀ KẾT HỢP TRÊN EVTX")
     print(f" Thư mục dữ liệu : {ARTIFACTS_DIR}")
     print(f" Tổng ca kiểm thử: {len(cases)} cases (Bình thường đa ngày + Atomic Red Team)")
     print("=" * 115)
@@ -124,16 +112,19 @@ def main() -> None:
         start_ts = parse_utc(case.get("start_timestamp_utc") or case.get("start_utc"))
         end_ts = parse_utc(case.get("end_timestamp_utc") or case.get("end_utc"))
         case_events_map[cid] = load_case_events(case_path, start_ts, end_ts)
+        if not case_events_map[cid]:
+            raise RuntimeError(
+                f"No EVTX records matched case {cid!r} in the recorded time window; "
+                "verify the ground-truth timestamps and exported logs."
+            )
 
     print("\n[*] [GIAI ĐOẠN 1] Đang mô hình hóa thói quen (User, Host) bằng EntityProfiler...")
     profiler = EntityProfiler()
-    baseline_events_count = 0
     for case in cases:
         if not case.get("is_malicious", case.get("expected_detected", False)):
             cid = case.get("case_id", "")
             evs = case_events_map.get(cid, [])
             profiler.fit(evs)
-            baseline_events_count += len(evs)
 
     profiles_save_path = ARTIFACTS_DIR / "metadata" / "learned_entity_profiles.json"
     profiler.save(profiles_save_path)
@@ -154,15 +145,17 @@ def main() -> None:
     print("\n" + "=" * 90)
     print(" BẢNG SO SÁNH CHỈ SỐ ĐỊNH LƯỢNG: LUẬT SIGMA TĨNH VS. MÔ HÌNH UEBA (GLOBALBAN)")
     print("=" * 90)
-    print(f"{'CHỈ SỐ ĐÁNH GIÁ':32} {'LUẬT SIGMA TĨNH':20} {'UEBA + AI AGENT':20} PHÂN TÍCH")
+    cm = benchmark_results["combined_metrics"]
+    print(f"{'CHỈ SỐ ĐÁNH GIÁ':32} {'LUẬT SIGMA':16} {'UEBA':16} {'SIGMA + UEBA':16}")
     print("-" * 90)
-    print(f"{'True Positives (Bắt đúng)':32} {str(sm['tp']):20} {str(um['tp']):20} UEBA bắt trọn các ca Living-off-the-Land")
-    print(f"{'False Positives (Báo giả)':32} {str(sm['fp']):20} {str(um['fp']):20} Sigma báo nhầm lệnh Dev, UEBA = 0")
-    print(f"{'False Negatives (Bỏ lọt)':32} {str(sm['fn']):20} {str(um['fn']):20} Sigma bỏ sót tấn công ngoài giờ (02h)")
-    print(f"{'Precision (Độ chính xác)':32} {str(sm['precision']) + '%':20} {str(um['precision']) + '%':20} Cảnh báo của UEBA tin cậy 100%")
-    print(f"{'Recall (Độ phủ phát hiện)':32} {str(sm['recall']) + '%':20} {str(um['recall']) + '%':20} UEBA phủ toàn diện các đòn tấn công")
-    print(f"{'F1-Score':32} {str(sm['f1']):20} {str(um['f1']):20} Tối ưu hóa điều hòa tổng thể")
-    print(f"{'False Positive Rate (FPR)':32} {str(sm['fpr']) + '%':20} {str(um['fpr']) + '%':20} UEBA không gây Alert Fatigue cho SOC")
+    for label, key in (
+        ("True Positives (Bắt đúng)", "tp"),
+        ("False Positives (Báo nhầm)", "fp"),
+        ("False Negatives (Bỏ sót)", "fn"),
+        ("F1-Score", "f1"),
+        ("Thời gian phát hiện TB/ca (ms)", "mean_detection_time_ms"),
+    ):
+        print(f"{label:32} {str(sm[key]):16} {str(um[key]):16} {str(cm[key]):16}")
     print("=" * 90)
 
     print("\n" + "=" * 115)
@@ -182,18 +175,10 @@ def main() -> None:
         print(first_expl)
         print("=" * 80)
 
-    md_out_path = Path("comparison_sigma_vs_ueba.md")
-    json_out_path = Path("comparison_sigma_vs_ueba.json")
+    md_out_path = Path(__file__).resolve().parent / "comparison_sigma_vs_ueba.md"
+    json_out_path = Path(__file__).resolve().parent / "comparison_sigma_vs_ueba.json"
     benchmark.export_markdown_report(benchmark_results, md_out_path)
     json_out_path.write_text(json.dumps(benchmark_results, indent=2, ensure_ascii=False), encoding="utf-8")
-
-    for extra_dir in [Path(r"C:\attack-globalban"), Path(r"C:\redteam-harness")]:
-        try:
-            extra_dir.mkdir(parents=True, exist_ok=True)
-            benchmark.export_markdown_report(benchmark_results, extra_dir / "comparison_sigma_vs_ueba.md")
-            (extra_dir / "comparison_sigma_vs_ueba.json").write_text(json.dumps(benchmark_results, indent=2, ensure_ascii=False), encoding="utf-8")
-        except OSError:
-            pass
 
     print(f"\n[✓] Đã xuất báo cáo Markdown so sánh: {md_out_path.resolve()}")
     print(f"[✓] Đã xuất dữ liệu JSON so sánh    : {json_out_path.resolve()}")
