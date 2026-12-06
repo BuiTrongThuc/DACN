@@ -39,6 +39,21 @@ class GlobalBanApp:
         self._telemetry_tree: ttk.Treeview | None = None
         self._audit_window: tk.Toplevel | None = None
         self._audit_tree: ttk.Treeview | None = None
+        self._prevention_window: tk.Frame | None = None
+        self._prevention_tree: ttk.Treeview | None = None
+        self._prevention_detail: tk.Text | None = None
+        self._prevention_records: list[object] = []
+        self._prevention_filtered: list[object] = []
+        self._prevention_selected: object | None = None
+        self._prevention_mode_filter = tk.StringVar(value="Tất cả trạng thái")
+        self._prevention_action_filter = tk.StringVar(value="Tất cả cơ chế")
+        self._prevention_search = tk.StringVar(value="")
+        self._prevention_cards: dict[str, tk.StringVar] = {}
+        self._prevention_mech_vars: dict[str, tk.StringVar] = {}
+        self._prevention_fw_status = tk.StringVar(value="Bấm kiểm tra")
+        self._prevention_refresh_job: str | None = None
+        self._prevention_copy_btn: tk.Button | None = None
+        self._prevention_rollback_btn: tk.Button | None = None
         self._live_window: tk.Frame | None = None
         self._live_tree: ttk.Treeview | None = None
         self._live_alert_count_var: tk.StringVar | None = None
@@ -590,6 +605,24 @@ class GlobalBanApp:
             anchor="w",
         )
         self._chat_tab_btn.pack(fill="x")
+        # Tab NGĂN CHẶN — hiển thị đã chặn gì & bằng cách nào (Firewall / Kill PID / Task / Service / Account)
+        prev_btn_frame = tk.Frame(sidebar, bg=palette["sidebar"], pady=3)
+        prev_btn_frame.pack(fill="x")
+        self._prevention_tab_btn = tk.Button(
+            prev_btn_frame,
+            text="🛡️  07  NGĂN CHẶN",
+            command=self._open_prevention_panel,
+            fg=palette["green"],
+            bg="#0d2219",
+            activebackground="#153a2a",
+            activeforeground=palette["green"],
+            relief="flat",
+            padx=10,
+            pady=10,
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+        )
+        self._prevention_tab_btn.pack(fill="x")
         tk.Label(sidebar, text="DỮ LIỆU & KIỂM SOÁT", fg="#536579", bg=palette["sidebar"], font=("Consolas", 7, "bold")).pack(anchor="w", pady=(18, 7))
         self._nav_item(sidebar, "02", "telemetry", command=self._open_telemetry_panel)
         self._nav_item(sidebar, "03", "audit", command=self._open_audit_panel)
@@ -706,12 +739,22 @@ class GlobalBanApp:
                 pady=8,
                 highlightthickness=1,
                 highlightbackground=palette["line"],
+                cursor="hand2" if number in {"05", "06"} else "",
             )
             stage.grid(row=0, column=index, sticky="nsew", padx=(0, 6 if index < len(stages) - 1 else 0))
             pipeline_steps.grid_columnconfigure(index, weight=1)
-            tk.Label(stage, text=number, fg=color, bg=palette["panel_alt"], font=("Consolas", 8, "bold")).pack(anchor="w")
-            tk.Label(stage, text=title, fg=palette["text"], bg=palette["panel_alt"], font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(2, 0))
-            tk.Label(stage, text=detail, fg=palette["muted"], bg=palette["panel_alt"], font=("Segoe UI", 8)).pack(anchor="w", pady=(1, 0))
+            lbl_num = tk.Label(stage, text=number, fg=color, bg=palette["panel_alt"], font=("Consolas", 8, "bold"))
+            lbl_num.pack(anchor="w")
+            lbl_title = tk.Label(stage, text=title, fg=palette["text"], bg=palette["panel_alt"], font=("Segoe UI", 9, "bold"))
+            lbl_title.pack(anchor="w", pady=(2, 0))
+            lbl_det = tk.Label(stage, text=detail, fg=palette["muted"], bg=palette["panel_alt"], font=("Segoe UI", 8))
+            lbl_det.pack(anchor="w", pady=(1, 0))
+            if number == "05":
+                for w in (stage, lbl_num, lbl_title, lbl_det):
+                    w.bind("<Button-1>", lambda _e: self._open_prevention_panel())
+            elif number == "06":
+                for w in (stage, lbl_num, lbl_title, lbl_det):
+                    w.bind("<Button-1>", lambda _e: self._open_audit_panel())
 
         # Thanh cấu hình giám sát gọn 2 dòng khớp thiết kế dashboard_01
         config = tk.Frame(content, bg=palette["panel"], padx=16, pady=10,
@@ -1152,6 +1195,706 @@ class GlobalBanApp:
         self._audit_window = None
         self._audit_tree = None
 
+    # ── PREVENTION CENTER PANEL (NGĂN CHẶN & CƠ CHẾ PHÒNG THỦ) ─────────────
+
+    def _open_prevention_panel(self) -> None:
+        """Hiển thị chuyên mục Ngăn chặn: ĐÃ chặn gì và CHẶN BẰNG CÁCH NÀO."""
+        from globalban.audit.prevention_view import PREVENTION_MECHANISMS
+
+        palette = self._palette
+        if self._prevention_window is not None and self._prevention_window.winfo_exists():
+            self._show_page("prevention")
+            self._refresh_prevention_view()
+            return
+
+        window = self._new_page("prevention")
+        window.configure(padx=28, pady=20)
+        self._prevention_window = window
+
+        # Header
+        header = tk.Frame(window, bg=palette["bg"])
+        header.pack(fill="x", pady=(0, 10))
+        title_row = tk.Frame(header, bg=palette["bg"])
+        title_row.pack(fill="x")
+        tk.Label(
+            title_row,
+            text="🛡️  TRUNG TÂM NGĂN CHẶN & CƠ CHẾ PHÒNG THỦ",
+            fg=palette["green"],
+            bg=palette["bg"],
+            font=("Bahnschrift", 20, "bold"),
+        ).pack(side="left")
+
+        btns = tk.Frame(title_row, bg=palette["bg"])
+        btns.pack(side="right")
+        tk.Button(
+            btns,
+            text="🔍 Kiểm tra Firewall thật",
+            command=self._check_live_windows_firewall,
+            bg=palette["cyan"],
+            fg="#071417",
+            relief="flat",
+            padx=11,
+            pady=5,
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2",
+        ).pack(side="left", padx=(0, 6))
+        tk.Button(
+            btns,
+            text="🛡️ Chặn IP (Phê duyệt)",
+            command=self._approve_block_ip_dialog,
+            bg=palette["red"],
+            fg="white",
+            relief="flat",
+            padx=11,
+            pady=5,
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2",
+        ).pack(side="left", padx=(0, 6))
+        tk.Button(
+            btns,
+            text="↺ Làm mới",
+            command=self._refresh_prevention_view,
+            bg=palette["panel_alt"],
+            fg=palette["text"],
+            relief="flat",
+            padx=10,
+            pady=5,
+            font=("Segoe UI", 9),
+            cursor="hand2",
+        ).pack(side="left")
+
+        tk.Label(
+            header,
+            text=(
+                "Chứng minh hệ thống ĐÃ ngăn chặn mối nguy nào và NGĂN CHẶN BẰNG CÁCH NÀO "
+                "(Phát hiện → Policy Gate → Lệnh OS thực thi → Kiểm chứng & Rollback)"
+            ),
+            fg=palette["muted"],
+            bg=palette["bg"],
+            font=("Segoe UI", 9),
+        ).pack(anchor="w", pady=(3, 0))
+
+        # 5 KPI Cards
+        kpi_row = tk.Frame(window, bg=palette["bg"])
+        kpi_row.pack(fill="x", pady=(0, 10))
+        self._prevention_cards = {
+            "total": tk.StringVar(value="0"),
+            "live": tk.StringVar(value="0"),
+            "dry_run": tk.StringVar(value="0"),
+            "rollback": tk.StringVar(value="0"),
+            "fw": self._prevention_fw_status,
+        }
+        kpi_specs = (
+            ("total", "TỔNG HÀNH ĐỘNG CHẶN", palette["cyan"]),
+            ("live", "🛡️ CHẶN THẬT (LIVE)", palette["green"]),
+            ("dry_run", "🧪 MÔ PHỎNG (DRY-RUN)", palette["amber"]),
+            ("rollback", "↩ ĐÃ HOÀN TÁC", "#8ec5ff"),
+            ("fw", "🔥 RULE FIREWALL THẬT", palette["red"]),
+        )
+        for col, (key, label, color) in enumerate(kpi_specs):
+            card = tk.Frame(
+                kpi_row,
+                bg=palette["panel"],
+                padx=12,
+                pady=9,
+                highlightthickness=1,
+                highlightbackground=palette["line"],
+            )
+            card.grid(row=0, column=col, sticky="nsew", padx=(0, 8 if col < len(kpi_specs) - 1 else 0))
+            kpi_row.grid_columnconfigure(col, weight=1)
+            tk.Label(card, text=label, fg=palette["muted"], bg=palette["panel"], font=("Segoe UI", 7, "bold")).pack(anchor="w")
+            tk.Label(
+                card,
+                textvariable=self._prevention_cards[key],
+                fg=color,
+                bg=palette["panel"],
+                font=("Bahnschrift", 17 if key != "fw" else 13, "bold"),
+            ).pack(anchor="w", pady=(3, 0))
+
+        # 6-Mechanism Playbook Strip
+        mech_panel = tk.Frame(
+            window,
+            bg=palette["panel"],
+            padx=12,
+            pady=9,
+            highlightthickness=1,
+            highlightbackground=palette["line"],
+        )
+        mech_panel.pack(fill="x", pady=(0, 10))
+        mech_hdr = tk.Frame(mech_panel, bg=palette["panel"])
+        mech_hdr.pack(fill="x", pady=(0, 6))
+        tk.Label(
+            mech_hdr,
+            text="6 CƠ CHẾ NGĂN CHẶN CỦA GLOBALBAN (BẤM VÀO TỪNG CƠ CHẾ ĐỂ XEM NGUYÊN LÝ & LỌC BẰNG CHỨNG)",
+            fg=palette["text"],
+            bg=palette["panel"],
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="left")
+        tk.Button(
+            mech_hdr,
+            text="Hiện tất cả",
+            command=lambda: self._select_prevention_mechanism(None),
+            bg=palette["panel_alt"],
+            fg=palette["cyan"],
+            relief="flat",
+            padx=8,
+            pady=1,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+        ).pack(side="right")
+
+        mech_grid = tk.Frame(mech_panel, bg=palette["panel"])
+        mech_grid.pack(fill="x")
+        self._prevention_mech_vars = {}
+        mech_colors = {
+            "block_ip": palette["red"],
+            "terminate_process": palette["amber"],
+            "disable_scheduled_task": "#c59bff",
+            "disable_service": "#ff9e64",
+            "disable_user_account": "#ff6b9d",
+            "containment_alert": palette["green"],
+        }
+        cmd_badges = {
+            "block_ip": "netsh advfirewall",
+            "terminate_process": "taskkill /F /PID",
+            "disable_scheduled_task": "schtasks /Delete",
+            "disable_service": "sc.exe stop",
+            "disable_user_account": "net user /active:no",
+            "containment_alert": "Fail-Safe + SHA-256",
+        }
+        for idx, spec in enumerate(PREVENTION_MECHANISMS):
+            box = tk.Frame(
+                mech_grid,
+                bg=palette["panel_alt"],
+                padx=9,
+                pady=6,
+                highlightthickness=1,
+                highlightbackground=palette["line"],
+                cursor="hand2",
+            )
+            box.grid(row=0, column=idx, sticky="nsew", padx=(0, 6 if idx < len(PREVENTION_MECHANISMS) - 1 else 0))
+            mech_grid.grid_columnconfigure(idx, weight=1)
+            cnt_var = tk.StringVar(value="0 lần")
+            self._prevention_mech_vars[spec.action_type] = cnt_var
+            top_line = tk.Frame(box, bg=palette["panel_alt"])
+            top_line.pack(fill="x")
+            l1 = tk.Label(
+                top_line,
+                text=spec.short_label,
+                fg=mech_colors.get(spec.action_type, palette["cyan"]),
+                bg=palette["panel_alt"],
+                font=("Segoe UI", 8, "bold"),
+            )
+            l1.pack(side="left")
+            l2 = tk.Label(
+                top_line,
+                textvariable=cnt_var,
+                fg=palette["text"],
+                bg=palette["panel_alt"],
+                font=("Consolas", 8, "bold"),
+            )
+            l2.pack(side="right")
+            l3 = tk.Label(
+                box,
+                text=cmd_badges.get(spec.action_type, spec.action_type),
+                fg=palette["muted"],
+                bg=palette["panel_alt"],
+                font=("Consolas", 7),
+            )
+            l3.pack(anchor="w", pady=(2, 0))
+            for widget in (box, top_line, l1, l2, l3):
+                widget.bind(
+                    "<Button-1>",
+                    lambda _e, at=spec.action_type: self._select_prevention_mechanism(at),
+                )
+
+        # Split main area: top = table + filters, bottom = 4-step forensic detail
+        body = tk.Frame(
+            window,
+            bg=palette["panel"],
+            padx=14,
+            pady=10,
+            highlightthickness=1,
+            highlightbackground=palette["line"],
+        )
+        body.pack(fill="both", expand=True)
+
+        filter_bar = tk.Frame(body, bg=palette["panel"])
+        filter_bar.pack(fill="x", pady=(0, 8))
+        tk.Label(
+            filter_bar,
+            text="LỊCH SỬ & BẰNG CHỨNG NGĂN CHẶN",
+            fg=palette["text"],
+            bg=palette["panel"],
+            font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+
+        search_entry = tk.Entry(
+            filter_bar,
+            textvariable=self._prevention_search,
+            bg=palette["panel_alt"],
+            fg=palette["text"],
+            insertbackground=palette["text"],
+            relief="flat",
+            width=22,
+            font=("Segoe UI", 8),
+        )
+        search_entry.pack(side="right", ipady=3)
+        search_entry.bind("<KeyRelease>", lambda _e: self._apply_prevention_filters())
+        tk.Label(filter_bar, text="Tìm:", fg=palette["muted"], bg=palette["panel"], font=("Segoe UI", 8)).pack(side="right", padx=(8, 4))
+
+        action_combo = ttk.Combobox(
+            filter_bar,
+            textvariable=self._prevention_action_filter,
+            values=(
+                "Tất cả cơ chế",
+                "block_ip",
+                "terminate_process",
+                "disable_scheduled_task",
+                "disable_service",
+                "disable_user_account",
+                "containment_alert",
+                "rollback_ip",
+            ),
+            state="readonly",
+            width=20,
+            style="GlobalBan.TCombobox",
+        )
+        action_combo.pack(side="right", padx=(6, 0))
+        action_combo.bind("<<ComboboxSelected>>", lambda _e: self._apply_prevention_filters())
+
+        mode_combo = ttk.Combobox(
+            filter_bar,
+            textvariable=self._prevention_mode_filter,
+            values=(
+                "Tất cả trạng thái",
+                "Chỉ chặn thật (LIVE)",
+                "Mô phỏng (DRY-RUN)",
+                "Đã hoàn tác (ROLLBACK)",
+                "Bị từ chối (POLICY GATE)",
+            ),
+            state="readonly",
+            width=22,
+            style="GlobalBan.TCombobox",
+        )
+        mode_combo.pack(side="right", padx=(6, 0))
+        mode_combo.bind("<<ComboboxSelected>>", lambda _e: self._apply_prevention_filters())
+
+        # Table
+        table_box = tk.Frame(body, bg=palette["panel"])
+        table_box.pack(fill="both", expand=True, pady=(0, 8))
+        cols = ("time", "status", "mechanism", "target", "location", "command")
+        t_scroll = ttk.Scrollbar(table_box, orient="vertical", style="GlobalBan.Vertical.TScrollbar")
+        t_scroll.pack(side="right", fill="y")
+        self._prevention_tree = ttk.Treeview(
+            table_box,
+            columns=cols,
+            show="headings",
+            height=8,
+            style="GlobalBan.Treeview",
+            yscrollcommand=t_scroll.set,
+        )
+        heads = {
+            "time": "Thời gian",
+            "status": "Trạng thái thực thi",
+            "mechanism": "Cơ chế ngăn chặn",
+            "target": "Mục tiêu đã chặn",
+            "location": "Vị trí (Host / User / EID)",
+            "command": "Lệnh OS đã thực thi / sinh ra",
+        }
+        widths = {
+            "time": 135,
+            "status": 185,
+            "mechanism": 150,
+            "target": 195,
+            "location": 200,
+            "command": 330,
+        }
+        for col in cols:
+            self._prevention_tree.heading(col, text=heads[col], anchor="w")
+            self._prevention_tree.column(col, width=widths[col], anchor="w")
+        self._prevention_tree.tag_configure("live", background="#0c2b1e", foreground="#36d58b")
+        self._prevention_tree.tag_configure("dry_run", background="#241e0d", foreground="#f2c65c")
+        self._prevention_tree.tag_configure("rollback", background="#0f2336", foreground="#6cc4ff")
+        self._prevention_tree.tag_configure("rejected", background="#2b1216", foreground="#ff6b78")
+        self._prevention_tree.pack(side="left", fill="both", expand=True)
+        t_scroll.configure(command=self._prevention_tree.yview)
+        self._prevention_tree.bind("<<TreeviewSelect>>", self._on_prevention_row_selected)
+
+        # Bottom 4-step Forensic Detail Inspector
+        detail_hdr = tk.Frame(body, bg=palette["panel"])
+        detail_hdr.pack(fill="x", pady=(2, 4))
+        tk.Label(
+            detail_hdr,
+            text="CÁCH THỨC NGĂN CHẶN CHI TIẾT (4 BƯỚC: PHÁT HIỆN → POLICY GATE → LỆNH OS → KIỂM CHỨNG & ROLLBACK)",
+            fg=palette["cyan"],
+            bg=palette["panel"],
+            font=("Segoe UI", 8, "bold"),
+        ).pack(side="left")
+        self._prevention_rollback_btn = tk.Button(
+            detail_hdr,
+            text="↩ Hoàn tác IP đang chọn",
+            command=self._rollback_selected_prevention_ip,
+            state="disabled",
+            bg=palette["amber"],
+            fg="#071417",
+            relief="flat",
+            padx=9,
+            pady=2,
+            font=("Segoe UI", 8, "bold"),
+            cursor="hand2",
+        )
+        self._prevention_rollback_btn.pack(side="right", padx=(6, 0))
+        self._prevention_copy_btn = tk.Button(
+            detail_hdr,
+            text="📋 Sao chép lệnh OS",
+            command=self._copy_selected_prevention_command,
+            state="disabled",
+            bg=palette["panel_alt"],
+            fg=palette["text"],
+            relief="flat",
+            padx=9,
+            pady=2,
+            font=("Segoe UI", 8),
+            cursor="hand2",
+        )
+        self._prevention_copy_btn.pack(side="right")
+
+        detail_box = tk.Frame(body, bg=palette["bg"])
+        detail_box.pack(fill="both", expand=True)
+        d_scroll = ttk.Scrollbar(detail_box, orient="vertical", style="GlobalBan.Vertical.TScrollbar")
+        d_scroll.pack(side="right", fill="y")
+        self._prevention_detail = tk.Text(
+            detail_box,
+            bg="#080b10",
+            fg="#dbe7f0",
+            relief="flat",
+            wrap="word",
+            state="disabled",
+            height=11,
+            padx=12,
+            pady=8,
+            font=("Consolas", 9),
+            yscrollcommand=d_scroll.set,
+        )
+        self._prevention_detail.pack(side="left", fill="both", expand=True)
+        d_scroll.configure(command=self._prevention_detail.yview)
+
+        self._refresh_prevention_view()
+        self._check_live_windows_firewall(show_detail=False)
+        self._schedule_prevention_refresh()
+
+    def _schedule_prevention_refresh(self) -> None:
+        if self._prevention_window is None or not self._prevention_window.winfo_exists():
+            return
+        if self._prevention_refresh_job is not None:
+            try:
+                self._root.after_cancel(self._prevention_refresh_job)
+            except Exception:
+                pass
+        self._prevention_refresh_job = self._root.after(4000, self._tick_prevention_refresh)
+
+    def _tick_prevention_refresh(self) -> None:
+        self._prevention_refresh_job = None
+        if self._prevention_window is None or not self._prevention_window.winfo_exists():
+            return
+        if self._prevention_window.winfo_ismapped():
+            self._refresh_prevention_view(preserve_selection=True)
+        self._schedule_prevention_refresh()
+
+    def _set_prevention_detail_text(self, text: str) -> None:
+        if self._prevention_detail is None or not self._prevention_detail.winfo_exists():
+            return
+        self._prevention_detail.configure(state="normal")
+        self._prevention_detail.delete("1.0", "end")
+        self._prevention_detail.insert("1.0", text)
+        self._prevention_detail.configure(state="disabled")
+
+    def _select_prevention_mechanism(self, action_type: str | None) -> None:
+        from globalban.audit.prevention_view import MECHANISM_BY_TYPE
+
+        if action_type is None:
+            self._prevention_action_filter.set("Tất cả cơ chế")
+            self._apply_prevention_filters()
+            return
+        self._prevention_action_filter.set(action_type)
+        self._apply_prevention_filters()
+        spec = MECHANISM_BY_TYPE.get(action_type)
+        if spec is not None:
+            guide = "\n".join(
+                [
+                    f"═══ CƠ CHẾ PHÒNG THỦ: {spec.title_vi.upper()} [{spec.action_type}] ═══",
+                    f"• Tầng bảo vệ      : {spec.layer}",
+                    f"• Dấu hiệu kích hoạt: {spec.trigger_events}",
+                    f"• Kỹ thuật MITRE   : {spec.mitre_examples}",
+                    "",
+                    "【NGĂN CHẶN BẰNG CÁCH NÀO?】",
+                    f"• Nguyên lý        : {spec.how_it_stops}",
+                    f"• Mẫu lệnh Windows : {spec.command_template}",
+                    "",
+                    "【AN TOÀN & KHÔI PHỤC】",
+                    f"• Chống lỗi / DoS  : {spec.safety_guardrail}",
+                    f"• Cách hoàn tác    : {spec.rollback_hint}",
+                    "",
+                    "👉 Bấm vào một dòng cụ thể trong bảng phía trên để xem đầy đủ 4 bước cho sự cố đó.",
+                ]
+            )
+            self._set_prevention_detail_text(guide)
+
+    def _refresh_prevention_view(self, *, preserve_selection: bool = False) -> None:
+        from globalban.audit.prevention_view import (
+            load_prevention_evidence,
+            summarize_prevention_evidence,
+        )
+
+        if self._prevention_window is None or not self._prevention_window.winfo_exists():
+            return
+        audit_path = self._audit_path()
+        live_path = Path(__file__).resolve().parents[2] / "globalban-live-alerts.jsonl"
+        records = load_prevention_evidence(audit_path, live_path)
+        self._prevention_records = list(records)
+        summary = summarize_prevention_evidence(records)
+        if self._prevention_cards:
+            self._prevention_cards["total"].set(str(summary["total"]))
+            self._prevention_cards["live"].set(str(summary["live"]))
+            self._prevention_cards["dry_run"].set(str(summary["dry_run"]))
+            self._prevention_cards["rollback"].set(str(summary["rollback"]))
+
+        action_counts = Counter(r.action_type for r in records)
+        for act_type, var in self._prevention_mech_vars.items():
+            var.set(f"{action_counts.get(act_type, 0)} lần")
+
+        self._apply_prevention_filters(preserve_selection=preserve_selection)
+
+    def _apply_prevention_filters(self, *, preserve_selection: bool = False) -> None:
+        from globalban.audit.prevention_view import format_prevention_explanation
+
+        if self._prevention_tree is None or not self._prevention_tree.winfo_exists():
+            return
+        mode_map = {
+            "Chỉ chặn thật (LIVE)": "live",
+            "Mô phỏng (DRY-RUN)": "dry_run",
+            "Đã hoàn tác (ROLLBACK)": "rollback",
+            "Bị từ chối (POLICY GATE)": "rejected",
+        }
+        want_mode = mode_map.get(self._prevention_mode_filter.get())
+        want_action = self._prevention_action_filter.get()
+        if want_action == "Tất cả cơ chế":
+            want_action = ""
+        query = self._prevention_search.get().strip().lower()
+
+        filtered = []
+        for rec in self._prevention_records:
+            if want_mode and rec.mode_category != want_mode:  # type: ignore[attr-defined]
+                continue
+            if want_action and rec.action_type != want_action:  # type: ignore[attr-defined]
+                continue
+            if query:
+                haystack = " ".join(
+                    [
+                        rec.timestamp,  # type: ignore[attr-defined]
+                        rec.action_type,  # type: ignore[attr-defined]
+                        rec.target,  # type: ignore[attr-defined]
+                        rec.location,  # type: ignore[attr-defined]
+                        rec.reason,  # type: ignore[attr-defined]
+                        " ".join(rec.command),  # type: ignore[attr-defined]
+                    ]
+                ).lower()
+                if query not in haystack:
+                    continue
+            filtered.append(rec)
+
+        prev_selected_key = None
+        if preserve_selection and self._prevention_selected is not None:
+            sel = self._prevention_selected
+            prev_selected_key = (sel.timestamp, sel.action_type, sel.target, sel.event_name)  # type: ignore[attr-defined]
+
+        self._prevention_filtered = filtered
+        for item in self._prevention_tree.get_children():
+            self._prevention_tree.delete(item)
+
+        reselect_iid = None
+        for idx, rec in enumerate(filtered):
+            cmd_preview = " ".join(rec.command) if rec.command else rec.message  # type: ignore[attr-defined]
+            iid = str(idx)
+            self._prevention_tree.insert(
+                "",
+                "end",
+                iid=iid,
+                values=(
+                    rec.timestamp,  # type: ignore[attr-defined]
+                    rec.status_badge,  # type: ignore[attr-defined]
+                    rec.mechanism_label,  # type: ignore[attr-defined]
+                    rec.target,  # type: ignore[attr-defined]
+                    rec.location,  # type: ignore[attr-defined]
+                    cmd_preview[:180],
+                ),
+                tags=(rec.mode_category,),  # type: ignore[attr-defined]
+            )
+            if prev_selected_key is not None and (rec.timestamp, rec.action_type, rec.target, rec.event_name) == prev_selected_key:  # type: ignore[attr-defined]
+                reselect_iid = iid
+
+        if reselect_iid is not None:
+            self._prevention_tree.selection_set(reselect_iid)
+        elif filtered and not preserve_selection:
+            self._prevention_tree.selection_set("0")
+            self._prevention_selected = filtered[0]
+            self._set_prevention_detail_text(format_prevention_explanation(filtered[0]))  # type: ignore[arg-type]
+            self._update_prevention_action_buttons(filtered[0])
+        elif not filtered and not preserve_selection:
+            self._prevention_selected = None
+            self._update_prevention_action_buttons(None)
+            self._set_prevention_detail_text(
+                "Chưa có bản ghi ngăn chặn nào khớp bộ lọc hiện tại.\n\n"
+                "👉 Bấm vào một trong 6 cơ chế ở thanh phía trên để xem nguyên lý hoạt động, "
+                "hoặc chạy kiểm thử / giám sát (LIVE RED TEAM) để xem bằng chứng ngăn chặn thực tế."
+            )
+
+    def _on_prevention_row_selected(self, _event: object | None = None) -> None:
+        from globalban.audit.prevention_view import format_prevention_explanation
+
+        if self._prevention_tree is None:
+            return
+        selected = self._prevention_tree.selection()
+        if not selected:
+            return
+        try:
+            idx = int(selected[0])
+            rec = self._prevention_filtered[idx]
+        except (ValueError, IndexError):
+            return
+        self._prevention_selected = rec
+        self._set_prevention_detail_text(format_prevention_explanation(rec))  # type: ignore[arg-type]
+        self._update_prevention_action_buttons(rec)
+
+    def _update_prevention_action_buttons(self, rec: object | None) -> None:
+        if self._prevention_copy_btn is not None and self._prevention_copy_btn.winfo_exists():
+            has_cmd = bool(rec is not None and getattr(rec, "command", ()))
+            self._prevention_copy_btn.configure(state="normal" if has_cmd else "disabled")
+        if self._prevention_rollback_btn is not None and self._prevention_rollback_btn.winfo_exists():
+            can_rb = bool(
+                rec is not None
+                and getattr(rec, "action_type", "") == "block_ip"
+                and getattr(rec, "target", "-") != "-"
+            )
+            self._prevention_rollback_btn.configure(state="normal" if can_rb else "disabled")
+
+    def _copy_selected_prevention_command(self) -> None:
+        rec = self._prevention_selected
+        if rec is None:
+            return
+        cmd = " ".join(getattr(rec, "command", ()))
+        if not cmd:
+            return
+        self._root.clipboard_clear()
+        self._root.clipboard_append(cmd)
+        messagebox.showinfo("Đã sao chép lệnh OS", f"Đã copy vào clipboard:\n{cmd}", parent=self._root)
+
+    def _rollback_selected_prevention_ip(self) -> None:
+        from ipaddress import ip_address
+
+        rec = self._prevention_selected
+        if rec is None or getattr(rec, "action_type", "") != "block_ip":
+            return
+        target = str(getattr(rec, "target", "")).strip()
+        try:
+            ip_obj = ip_address(target)
+        except ValueError:
+            messagebox.showerror("IP không hợp lệ", f"Không thể hoàn tác mục tiêu: {target}", parent=self._root)
+            return
+        live_active = bool(self._live_mode.get())
+        if not messagebox.askyesno(
+            "Xác nhận Hoàn tác (Rollback)",
+            f"Xác nhận gỡ bỏ rule GlobalBan-AutoBlock-{ip_obj} khỏi Windows Defender Firewall?\n"
+            f"Chế độ hiện tại: {'LIVE (xóa thật)' if live_active else 'DRY-RUN (mô phỏng)'}",
+            icon="question",
+            parent=self._root,
+        ):
+            return
+        enforcer, audit = self._build_ui_enforcer(dry_run=not live_active)
+        try:
+            if str(ip_obj) not in enforcer.rollback_manager._records:  # type: ignore[attr-defined]
+                from globalban.actions.block_ip import BlockResult
+                enforcer.rollback_manager.record(ip_obj, BlockResult(live_active, (), "restored_from_prevention_ui"))  # type: ignore[attr-defined]
+            res = enforcer.rollback_ip(ip_obj, approved=True)  # type: ignore[attr-defined]
+            audit.record(  # type: ignore[attr-defined]
+                "ip_rollback_executed",
+                action_type="rollback_ip",
+                target=str(ip_obj),
+                host="WINDOWS-HOST",
+                username="Operator-Approved",
+                location=f"Windows Defender Firewall | Deleted: GlobalBan-AutoBlock-{ip_obj}",
+                approved=True,
+                dry_run=not live_active,
+                command=list(res.command),
+                message=res.message,
+            )
+            self._refresh_audit_view()
+            self._refresh_prevention_view()
+            messagebox.showinfo(
+                "Đã Hoàn tác thành công",
+                f"Đã xử lý hoàn tác cho IP {ip_obj}.\nLệnh: {' '.join(res.command)}\nKết quả: {res.message}",
+                parent=self._root,
+            )
+        except Exception as exc:
+            messagebox.showerror("Lỗi thực thi Rollback", str(exc), parent=self._root)
+
+    def _check_live_windows_firewall(self, *, show_detail: bool = True) -> None:
+        from globalban.audit.prevention_view import inspect_active_windows_firewall_rules
+
+        self._prevention_fw_status.set("Đang quét...")
+
+        def _worker() -> None:
+            ok, rules, summary_msg = inspect_active_windows_firewall_rules(prefix="GlobalBan-")
+
+            def _apply() -> None:
+                if not self._root.winfo_exists():
+                    return
+                if ok:
+                    self._prevention_fw_status.set(f"{len(rules)} rule đang chặn" if rules else "0 rule (Sạch)")
+                else:
+                    self._prevention_fw_status.set("Không truy cập")
+                if show_detail:
+                    lines = [
+                        "═══ KIỂM TRA TRỰC TIẾP WINDOWS DEFENDER FIREWALL (READ-ONLY) ═══",
+                        "Lệnh kiểm chứng: netsh advfirewall firewall show rule name=all (lọc prefix 'GlobalBan-')",
+                        f"Kết quả        : {summary_msg}",
+                        "",
+                    ]
+                    if rules:
+                        lines.append("【DANH SÁCH RULE GLOBALBAN ĐANG CHẶN TRÊN WINDOWS FIREWALL】")
+                        for idx, r in enumerate(rules, 1):
+                            lines.append(
+                                f"{idx}. {r['name']} | Action={r['action']} | Dir={r['direction']} | "
+                                f"Enabled={r['enabled']} | RemoteIP={r['remote_ip']} | Profiles={r['profiles']}"
+                            )
+                    else:
+                        lines.append(
+                            "• Chưa có rule 'GlobalBan-*' nào đang bật trên Windows Firewall.\n"
+                            "• Giải thích: Khi chạy ở chế độ Safe Mode (dry_run: true), hệ thống ghi nhận lệnh ngăn chặn\n"
+                            "  và chứng minh bằng chuỗi băm SHA-256 mà chưa tác động thật vào Firewall.\n"
+                            "• Khi bật LIVE (chạy bằng Administrator) hoặc bấm '🛡️ Chặn IP (Phê duyệt)' ở chế độ LIVE,\n"
+                            "  rule GlobalBan-AutoBlock-<IP> sẽ xuất hiện trực tiếp tại đây!"
+                        )
+                    self._set_prevention_detail_text("\n".join(lines))
+
+            self._root.after(0, _apply)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _close_prevention_panel(self) -> None:
+        if self._prevention_refresh_job is not None:
+            try:
+                self._root.after_cancel(self._prevention_refresh_job)
+            except Exception:
+                pass
+            self._prevention_refresh_job = None
+        if self._prevention_window is not None and self._prevention_window.winfo_exists():
+            self._prevention_window.destroy()
+        self._prevention_window = None
+        self._prevention_tree = None
+        self._prevention_detail = None
+
     def _verify_audit_hash_chain_dialog(self) -> None:
         from globalban.audit.logger import AuditLogger
 
@@ -1260,6 +2003,7 @@ class GlobalBanApp:
                 message=res.message if res else "",
             )
             self._refresh_audit_view()
+            self._refresh_prevention_view()
             messagebox.showinfo(
                 "Đã thực thi Phê duyệt Chặn IP",
                 f"Trạng thái: {'ĐÃ CHẶN THẬT (LIVE)' if (res and res.blocked) else 'ĐÃ GHI NHẬN (DRY-RUN)'}\n"
@@ -1327,6 +2071,7 @@ class GlobalBanApp:
                 message=res.message,
             )
             self._refresh_audit_view()
+            self._refresh_prevention_view()
             messagebox.showinfo(
                 "Đã Hoàn tác (Rollback) Thành công",
                 f"Đã khôi phục trạng thái ban đầu cho IP {ip_obj}.\n"
@@ -2797,6 +3542,7 @@ class GlobalBanApp:
         self._stop_proxy()
         self._close_telemetry_panel()
         self._close_audit_panel()
+        self._close_prevention_panel()
         if self._live_refresh_job is not None:
             try:
                 self._root.after_cancel(self._live_refresh_job)
