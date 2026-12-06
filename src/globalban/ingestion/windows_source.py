@@ -17,20 +17,26 @@ def _powershell_script(log_names: Sequence[str], lookback_seconds: int) -> str:
 # GLOBALBAN_INTERNAL_POLL
 $start = (Get-Date).AddSeconds(-{lookback_seconds})
 $logs = @({quoted_names})
-    $events = foreach ($log in $logs) {{
+$events = foreach ($log in $logs) {{
     try {{
-        Get-WinEvent -LogName $log -MaxEvents 1000 -ErrorAction Stop |
-            Where-Object {{ # GLOBALBAN_INTERNAL_POLL
-                $_.TimeCreated -ge $start -and $_.Message -notmatch 'GLOBALBAN_INTERNAL_POLL' -and $_.Message -notmatch 'GlobalBan channel unavailable:' -and $_.Message -notmatch 'GetBytes\(\$_\.ToXml\(\)\)'
+        Get-WinEvent -FilterHashtable @{{ LogName = $log; StartTime = $start }} -MaxEvents 200 -ErrorAction Stop |
+            ForEach-Object {{ # GLOBALBAN_INTERNAL_POLL
+                $xml = $_.ToXml()
+                if ($xml -notmatch 'GLOBALBAN_INTERNAL_POLL' -and $xml -notmatch 'GLOBALBAN_FORWARDER_POLL' -and $xml -notmatch 'GlobalBan channel unavailable:' -and $xml -notmatch 'GetBytes\\(\\$_\\.ToXml\\(\\)\\)') {{
+                    [PSCustomObject]@{{ TimeCreated = $_.TimeCreated; Xml = $xml }}
+                }}
             }}
     }} catch {{
-        [Console]::Error.WriteLine("GlobalBan channel unavailable: $log - $($_.Exception.Message)")
+        $msg = $_.Exception.Message
+        if ($msg -notmatch 'No events were found') {{
+            [Console]::Error.WriteLine("GlobalBan channel unavailable: $log - $msg")
+        }}
     }}
 }}
 $events |
     Sort-Object TimeCreated |
     ForEach-Object {{ # GLOBALBAN_INTERNAL_POLL
-        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.ToXml()))
+        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Xml))
     }}
 exit 0
 """
@@ -100,7 +106,12 @@ def follow_windows_events(
     seen_order: deque[str] = deque()
     warned_no_events = False
     while True:
-        records = read_windows_events(log_names, lookback_seconds=lookback_seconds)
+        try:
+            records = read_windows_events(log_names, lookback_seconds=lookback_seconds)
+        except RuntimeError as exc:
+            logger.warning("Windows Event Log poll failed (will retry): %s", exc)
+            time.sleep(poll_interval_seconds)
+            continue
         if not records and not warned_no_events:
             logger.warning(
                 "No Windows events received in the last %d seconds; "
