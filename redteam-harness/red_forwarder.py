@@ -127,18 +127,21 @@ $start = (Get-Date).AddSeconds(-{lookback_seconds})
 $logs = @({quoted})
 $events = foreach ($log in $logs) {{
     try {{
-        Get-WinEvent -LogName $log -MaxEvents 400 -ErrorAction Stop |
-            Where-Object {{ # GLOBALBAN_FORWARDER_POLL
-                $_.TimeCreated -ge $start -and $_.Message -notmatch 'GLOBALBAN_FORWARDER_POLL' -and $_.Message -notmatch 'GLOBALBAN_INTERNAL_POLL' -and $_.Message -notmatch 'GetBytes\\(\\$_\\.ToXml\\(\\)\\)'
+        Get-WinEvent -FilterHashtable @{{ LogName = $log; StartTime = $start }} -MaxEvents 200 -ErrorAction Stop |
+            ForEach-Object {{ # GLOBALBAN_FORWARDER_POLL
+                $xml = $_.ToXml()
+                if ($xml -notmatch 'GLOBALBAN_FORWARDER_POLL' -and $xml -notmatch 'GLOBALBAN_INTERNAL_POLL' -and $xml -notmatch 'GetBytes\\(\\$_\\.ToXml\\(\\)\\)') {{
+                    [PSCustomObject]@{{ TimeCreated = $_.TimeCreated; Xml = $xml }}
+                }}
             }}
     }} catch {{
-        # Channel unavailable on this VM; skip silently
+        # Channel unavailable or no matching events in window; skip silently
     }}
 }}
 $events |
     Sort-Object TimeCreated |
     ForEach-Object {{ # GLOBALBAN_FORWARDER_POLL
-        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.ToXml()))
+        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Xml))
     }}
 exit 0
 """
