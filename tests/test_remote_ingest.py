@@ -199,6 +199,8 @@ def test_remote_ingest_auth_and_end_to_end_vmware_attack(tmp_path: Path) -> None
         assert alert["score"] >= 60
         assert "WIN-RED-VM [192.168.17.135]" in alert["host"]
         assert alert["source_ip"] == "192.168.17.135"
+        assert "T1059.001" in alert["mitre_attack"]
+        assert any(str(r).startswith("[MITRE:") for r in alert["reasons"])
         block_actions = [a for a in resp["prevention_actions"] if a["action_type"] == "block_ip"]
         assert block_actions, "Expected block_ip prevention action for VMware attacker IP"
         assert block_actions[0]["target"] == "192.168.17.135"
@@ -257,6 +259,8 @@ def test_live_monitor_engine_detects_smb_bruteforce_from_vmware_ip(tmp_path: Pat
     assert last_alert is not None
     assert last_alert["score"] >= 60
     assert last_alert["source_ip"] == "192.168.17.135"
+    assert "T1110.001" in last_alert["mitre_attack"]
+    assert any("T1110.001" in str(r) for r in last_alert["reasons"])
     block_actions = [a for a in last_alert["prevention_actions"] if a["action_type"] == "block_ip"]
     assert block_actions and block_actions[0]["target"] == "192.168.17.135"
     assert block_actions[0]["status"] == "prevented_dry_run"

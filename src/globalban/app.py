@@ -1819,13 +1819,20 @@ class GlobalBanApp:
                         host_val = rec.get("host", "-")
                         user_val = rec.get("username", "-")
                         eids_val = str(rec.get("event_ids", []))
+                        mitre_list = rec.get("mitre_attack") or []
+                        reasons_list = list(rec.get("reasons", []))
+                        if mitre_list and not any(str(r).startswith("[MITRE:") for r in reasons_list):
+                            from globalban.agent.router import format_mitre_badge
+                            badge = format_mitre_badge(mitre_list)
+                            if badge:
+                                reasons_list.insert(0, badge)
                         last_event_id = f"{host_val} ({user_val})"
                         rows_alert.append((
                             ts, severity, str(score),
                             host_val, user_val,
                             eids_val,
                             prev_str,
-                            " | ".join(rec.get("reasons", [])),
+                            " | ".join(reasons_list),
                         ))
                     elif evt == "WINDOWS_EVENT":
                         host_val = rec.get("host", "-")

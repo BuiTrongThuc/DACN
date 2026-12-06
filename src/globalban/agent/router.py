@@ -68,6 +68,171 @@ _PROTECTED_USERS = frozenset(
     }
 )
 
+MITRE_TECHNIQUE_NAMES: dict[str, str] = {
+    "T1082": "System Information Discovery",
+    "T1033": "System Owner/User Discovery",
+    "T1016": "System Network Config Discovery",
+    "T1049": "System Network Connections",
+    "T1057": "Process Discovery",
+    "T1083": "File & Directory Discovery",
+    "T1087.001": "Local Account Discovery",
+    "T1046": "Network Service Scanning",
+    "T1059.001": "PowerShell Execution",
+    "T1059.003": "Windows Command Shell",
+    "T1053.005": "Scheduled Task Persistence",
+    "T1547.001": "Registry Run Keys Persistence",
+    "T1543.003": "Windows Service Creation",
+    "T1218.011": "Rundll32 Proxy Execution",
+    "T1105": "Ingress Tool Transfer",
+    "T1070.004": "Indicator Removal: File Deletion",
+    "T1070.001": "Clear Windows Event Logs",
+    "T1562.002": "Disable Windows Event Logging",
+    "T1110.001": "Password Guessing / Brute Force",
+    "T1110.003": "Password Spraying",
+    "T1003.001": "LSASS Memory Credential Access",
+    "T1558.003": "Kerberoasting",
+    "T1558.004": "AS-REP Roasting",
+    "T1021.002": "SMB / Windows Admin Shares",
+    "T1560.001": "Archive Collected Data",
+    "T1071.001": "Web Protocol C2 Beaconing",
+    "T1071.004": "DNS Tunneling / C2",
+    "T1136": "Create Account",
+    "T1098": "Account Manipulation",
+    "T1546.003": "WMI Event Subscription",
+}
+
+
+def infer_mitre_attack(
+    events: Iterable[WindowsEvent],
+    *,
+    reasons: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Infer MITRE ATT&CK technique IDs purely from observed telemetry & detector reasons."""
+    observed = tuple(events)
+    event_ids = {event.event_id for event in observed}
+    reason_text = " ".join(str(r) for r in reasons if r).lower()
+    text_parts: list[str] = []
+    for event in observed:
+        for val in (
+            event.command_line,
+            event.executable,
+            event.fields.get("TaskName"),
+            event.fields.get("ServiceName"),
+            event.fields.get("TargetFilename"),
+            event.fields.get("TargetObject"),
+            event.fields.get("ParentCommandLine"),
+        ):
+            if val:
+                text_parts.append(val.lower())
+    full_text = " ".join(text_parts)
+
+    techniques: list[str] = []
+
+    # ── Discovery ──────────────────────────────────────────────────────────
+    if "systeminfo" in full_text or ("hostname" in full_text and "ver" in full_text):
+        techniques.append("T1082")
+    if "whoami" in full_text:
+        techniques.append("T1033")
+    if any(tok in full_text for tok in ("ipconfig", "route print", "route.exe print")):
+        techniques.append("T1016")
+    if any(tok in full_text for tok in ("netstat", "arp -a", "arp.exe -a")):
+        techniques.append("T1049")
+    if any(tok in full_text for tok in ("tasklist", "get-process")):
+        techniques.append("T1057")
+    if any(tok in full_text for tok in ("dir /s", "dir /b", "get-childitem")):
+        techniques.append("T1083")
+    if any(tok in full_text for tok in ("net user", "net.exe user", "net localgroup", "net.exe localgroup")):
+        techniques.append("T1087.001")
+
+    # ── Execution ──────────────────────────────────────────────────────────
+    if event_ids & {4104} or any(
+        tok in full_text for tok in ("-enc", "encodedcommand", "invoke-expression", "downloadstring")
+    ):
+        techniques.append("T1059.001")
+    if ("cmd.exe /c" in full_text or "cmd /c" in full_text) and any(
+        tok in full_text for tok in (" & ", "& ", "set username", "ver")
+    ):
+        techniques.append("T1059.003")
+
+    # ── Persistence ────────────────────────────────────────────────────────
+    if event_ids & {4698, 4702} or "schtasks" in full_text:
+        techniques.append("T1053.005")
+    if (
+        event_ids & {12, 13}
+        or "currentversion\\run" in full_text
+        or (("reg add" in full_text or "reg.exe add" in full_text) and "\\run" in full_text)
+    ):
+        techniques.append("T1547.001")
+    if event_ids & {7045, 4697} or any(tok in full_text for tok in ("sc create", "sc.exe create")):
+        techniques.append("T1543.003")
+    if event_ids & {19, 20, 21}:
+        techniques.append("T1546.003")
+
+    # ── Defense Evasion ────────────────────────────────────────────────────
+    if "rundll32" in full_text:
+        techniques.append("T1218.011")
+    if any(tok in full_text for tok in ("certutil", "bitsadmin", "invoke-webrequest", "downloadstring", "curl")):
+        techniques.append("T1105")
+    if event_ids & {23} or any(tok in full_text for tok in ("del /f", "remove-item")):
+        techniques.append("T1070.004")
+    if 1102 in event_ids or any(tok in full_text for tok in ("wevtutil", "clear-eventlog")):
+        techniques.append("T1070.001")
+    if 4719 in event_ids or "auditpol" in full_text:
+        techniques.append("T1562.002")
+
+    # ── Credential Access ──────────────────────────────────────────────────
+    if "password spraying" in reason_text:
+        techniques.append("T1110.003")
+    if (
+        "brute-force" in reason_text
+        or "slow-and-low" in reason_text
+        or "user enumeration" in reason_text
+        or (4625 in event_ids and "T1110.003" not in techniques)
+    ):
+        techniques.append("T1110.001")
+    if 10 in event_ids or any(tok in full_text for tok in ("lsass", "minidump", "comsvcs.dll")):
+        techniques.append("T1003.001")
+    if 4769 in event_ids:
+        techniques.append("T1558.003")
+    if 4768 in event_ids:
+        techniques.append("T1558.004")
+    if 4720 in event_ids:
+        techniques.append("T1136")
+    if event_ids & {4728, 4732}:
+        techniques.append("T1098")
+
+    # ── Lateral Movement ───────────────────────────────────────────────────
+    if event_ids & {5140, 5145} or any(
+        tok in full_text for tok in ("net view \\\\", "net.exe view \\\\", "\\ipc$", "\\admin$", "\\c$")
+    ):
+        techniques.append("T1021.002")
+
+    # ── Collection ─────────────────────────────────────────────────────────
+    if any(tok in full_text for tok in ("compress-archive", "data_exfil", "attck_staging")):
+        techniques.append("T1560.001")
+
+    # ── Network / Command & Control ────────────────────────────────────────
+    if 22 in event_ids:
+        techniques.append("T1071.004")
+    if "beacon" in reason_text or "beacon" in full_text or "periodic" in reason_text:
+        techniques.append("T1071.001")
+    elif event_ids & {3, 5156, 5157}:
+        techniques.append("T1046")
+
+    return tuple(dict.fromkeys(techniques))
+
+
+def format_mitre_badge(techniques: Iterable[str]) -> str:
+    """Format inferred MITRE ATT&CK IDs into a concise human-readable tag."""
+    uniq = tuple(dict.fromkeys(t for t in techniques if t))
+    if not uniq:
+        return ""
+    labels = [
+        f"{tid} ({MITRE_TECHNIQUE_NAMES[tid]})" if tid in MITRE_TECHNIQUE_NAMES else tid
+        for tid in uniq[:3]
+    ]
+    return f"[MITRE: {', '.join(labels)}]"
+
 
 def choose_prevention_actions(
     events: Iterable[WindowsEvent],
@@ -375,12 +540,14 @@ def choose_tools(
 
     from globalban.agent.skills import select_relevant_skills
 
+    inferred_mitre = infer_mitre_attack(observed)
+    all_techniques = tuple(dict.fromkeys((*techniques, *inferred_mitre)))
     relevant_skills = select_relevant_skills(observed)
     deduplicated_tools = tuple(dict.fromkeys(tools))
     return ToolPlan(
         attack_hypotheses=tuple(dict.fromkeys(hypotheses)),
         tools=deduplicated_tools,
-        mitre_attack=tuple(dict.fromkeys(techniques)),
+        mitre_attack=all_techniques,
         requires_approval=bool({"action_enforcer", "policy_gate"} & set(deduplicated_tools)),
         reasons=tuple(dict.fromkeys(reasons)),
         behavioral_indicators=tuple(dict.fromkeys(indicators)),
