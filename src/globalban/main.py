@@ -9,7 +9,7 @@ from pathlib import Path
 import threading
 
 from globalban.ai.client import AIClient
-from globalban.agent.router import choose_tools
+from globalban.agent.router import choose_tools, format_mitre_badge, infer_mitre_attack
 from globalban.actions.block_ip import IPBlocker
 from globalban.actions.enforcer import ActionEnforcer
 from globalban.audit.logger import AuditLogger
@@ -155,6 +155,8 @@ def _handle_windows_event(
             result=outcome.message,
             mitre_attack=list(outcome.mitre_attack),
         )
+    mitre_ids = infer_mitre_attack((event,), reasons=candidate.reasons)
+    mitre_badge = format_mitre_badge(mitre_ids)
     live_record = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "event": "LIVE_ALERT",
@@ -164,7 +166,8 @@ def _handle_windows_event(
         "username": event.username or "unknown",
         "source_ip": str(candidate.source_ip) if candidate.source_ip else "",
         "event_ids": list(candidate.event_ids),
-        "reasons": list(candidate.reasons) + [
+        "mitre_attack": list(mitre_ids),
+        "reasons": ([mitre_badge] if mitre_badge else []) + list(candidate.reasons) + [
             f"[ĐÃ TỰ ĐỘNG NGĂN CHẶN: {o.action_type}] {o.target} tại {o.location}"
             for o in outcomes
         ],

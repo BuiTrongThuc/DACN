@@ -101,3 +101,32 @@ def test_router_never_uses_unsafe_image_name_taskkill_without_pid():
     for act in actions:
         assert "/IM" not in act.command
     assert any(act.action_type == "containment_alert" for act in actions)
+
+
+def test_infer_mitre_attack_covers_discovery_credential_and_defense_evasion():
+    from globalban.agent.router import format_mitre_badge, infer_mitre_attack
+
+    ts = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    cases = [
+        (4688, {"CommandLine": 'cmd.exe /c "hostname & ver & systeminfo"'}, (), "T1082"),
+        (4688, {"CommandLine": "whoami /all"}, (), "T1033"),
+        (4688, {"CommandLine": "ipconfig.exe /all"}, (), "T1016"),
+        (4688, {"CommandLine": "netstat.exe -ano"}, (), "T1049"),
+        (4688, {"CommandLine": "tasklist.exe /v"}, (), "T1057"),
+        (4688, {"CommandLine": "net.exe localgroup administrators"}, (), "T1087.001"),
+        (4688, {"CommandLine": "rundll32.exe user32.dll,MessageBeep"}, (), "T1218.011"),
+        (4688, {"CommandLine": "certutil.exe -v -urlcache"}, (), "T1105"),
+        (4688, {"CommandLine": "reg.exe add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v Stub"}, (), "T1547.001"),
+        (4688, {"CommandLine": "Compress-Archive -Path C:\\Temp\\attck_staging\\*"}, (), "T1560.001"),
+        (4688, {"CommandLine": "net.exe view \\\\192.168.17.1"}, (), "T1021.002"),
+        (4625, {"TargetUserName": "redtest", "IpAddress": "192.168.17.128"}, ("fast brute-force: 5 failures",), "T1110.001"),
+        (4625, {"TargetUserName": "bob", "IpAddress": "192.168.17.128"}, ("password spraying: 5 distinct usernames",), "T1110.003"),
+    ]
+    for eid, fields, reasons, expected_tid in cases:
+        ev = WindowsEvent(ts, eid, "Security", fields, host="WIN-RED-VM")
+        inferred = infer_mitre_attack((ev,), reasons=reasons)
+        assert expected_tid in inferred, f"Expected {expected_tid} for {fields}/{reasons}, got {inferred}"
+
+    badge = format_mitre_badge(("T1082", "T1059.003"))
+    assert "T1082 (System Information Discovery)" in badge
+    assert badge.startswith("[MITRE:")

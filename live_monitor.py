@@ -39,6 +39,7 @@ if hasattr(sys.stderr, "reconfigure"):
 
 from globalban.actions.block_ip import IPBlocker
 from globalban.actions.enforcer import ActionEnforcer, AutonomousPreventionResult
+from globalban.agent.router import format_mitre_badge, infer_mitre_attack
 from globalban.agent.skills import SKILL_SPECS
 from globalban.audit.logger import AuditLogger
 from globalban.config import AppConfig, load_config
@@ -204,6 +205,7 @@ class LiveMonitorEngine:
         preventions: tuple[AutonomousPreventionResult, ...] = (),
         *,
         source_tag: str = "LOCAL",
+        mitre_attack: tuple[str, ...] = (),
     ) -> None:
         if self.quiet:
             return
@@ -220,6 +222,9 @@ class LiveMonitorEngine:
             print(f"  {C.BOLD}SourceIP:{C.RESET} {candidate.source_ip}")
         print(f"  {C.BOLD}Time    :{C.RESET} {_now()}")
         print(f"  {C.BOLD}Events  :{C.RESET} {candidate.event_ids}")
+        mitre_badge = format_mitre_badge(mitre_attack)
+        if mitre_badge:
+            print(f"  {C.BOLD}MITRE   :{C.RESET} {C.MAGENTA}{mitre_badge}{C.RESET}")
         for reason in candidate.reasons:
             print(f"  {C.BOLD}→{C.RESET} {reason}")
         if preventions:
@@ -235,12 +240,18 @@ class LiveMonitorEngine:
         preventions: tuple[AutonomousPreventionResult, ...] = (),
         *,
         source_channel: str = "local",
+        mitre_attack: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         prevention_list = [p.to_dict() for p in preventions]
         prevention_summary = [
             f"[ĐÃ TỰ ĐỘNG NGĂN CHẶN: {p.action_type}] {p.target}" for p in preventions
         ]
-        reasons_with_prevention = list(candidate.reasons) + prevention_summary
+        mitre_badge = format_mitre_badge(mitre_attack)
+        reasons_with_prevention = (
+            ([mitre_badge] if mitre_badge else [])
+            + list(candidate.reasons)
+            + prevention_summary
+        )
         record: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "event": "LIVE_ALERT",
@@ -250,6 +261,7 @@ class LiveMonitorEngine:
             "username": candidate.username,
             "source_ip": str(candidate.source_ip) if candidate.source_ip else "",
             "event_ids": list(candidate.event_ids),
+            "mitre_attack": list(mitre_attack),
             "reasons": reasons_with_prevention,
             "severity": "CRITICAL" if candidate.score >= self.critical_score else "HIGH",
             "auto_prevented": bool(preventions),
@@ -447,17 +459,24 @@ class LiveMonitorEngine:
                     )
 
                 self.total_alerts += 1
+                mitre_ids = infer_mitre_attack((ev,), reasons=candidate.reasons)
                 preventions = self.enforcer.auto_prevent(
                     (ev,),
                     risk_score=candidate.score,
                     reasons=candidate.reasons,
                     source_ip=effective_ip,
                 )
-                self._print_alert(candidate, preventions, source_tag=source_tag)
+                self._print_alert(
+                    candidate,
+                    preventions,
+                    source_tag=source_tag,
+                    mitre_attack=mitre_ids,
+                )
                 alert_record = self._write_audit(
                     candidate,
                     preventions,
                     source_channel=source_channel,
+                    mitre_attack=mitre_ids,
                 )
 
             if not self.quiet and self.total_events % 100 == 0:
