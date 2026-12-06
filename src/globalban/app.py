@@ -1837,14 +1837,26 @@ class GlobalBanApp:
                     elif evt == "WINDOWS_EVENT":
                         host_val = rec.get("host", "-")
                         user_val = rec.get("username", "-")
+                        mitre_list = rec.get("mitre_attack") or []
+                        detail_text = str(rec.get("detail", ""))
+                        if mitre_list and not detail_text.startswith("[MITRE:"):
+                            from globalban.agent.router import format_mitre_badge
+                            badge = format_mitre_badge(mitre_list)
+                            if badge:
+                                detail_text = f"{badge} | {detail_text}" if detail_text else badge
+                        status_col = (
+                            f"🔍 Dấu hiệu: {', '.join(mitre_list[:3])}"
+                            if mitre_list
+                            else "Giám sát (Bình thường)"
+                        )
                         if last_event_id == "—":
                             last_event_id = f"{host_val} (EID {rec.get('event_id','?')})"
                         rows_event.append((
                             ts, "EVENT", "-",
                             host_val, user_val,
                             str(rec.get("event_id", "")),
-                            "Giám sát (Bình thường)",
-                            rec.get("detail", "")[:120],
+                            status_col,
+                            detail_text[:180],
                         ))
             except OSError:
                 pass

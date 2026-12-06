@@ -306,3 +306,51 @@ def test_forwarder_active_response_allowlist() -> None:
     assert forwarder.is_allowlisted_active_response(["taskkill", "/F", "/IM", "explorer.exe"]) is False
     assert forwarder.is_allowlisted_active_response(["cmd.exe", "/c", "whoami"]) is False
     assert forwarder.is_allowlisted_active_response(["sc.exe", "stop", "bad & calc.exe"]) is False
+
+
+def test_windows_event_row_carries_mitre_badge_for_t1082(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        detection=DetectionConfig(
+            baseline_path=str(tmp_path / "baseline.json"),
+            behavior_state_path=str(tmp_path / "behavior.json"),
+        ),
+    )
+    alerts_file = tmp_path / "live-alerts.jsonl"
+    engine = live_monitor.LiveMonitorEngine(
+        config=cfg,
+        live_enforce=False,
+        baseline_path=tmp_path / "baseline.json",
+        live_alerts_path=alerts_file,
+        action_audit_path=tmp_path / "audit.jsonl",
+        dynamic_sigma_rules_path=tmp_path / "dynamic_sigma.yml",
+        quiet=True,
+    )
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+    xml_t1082 = f"""
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <System>
+    <Provider Name="Microsoft-Windows-Security-Auditing" />
+    <EventID>4688</EventID>
+    <EventRecordID>7701</EventRecordID>
+    <TimeCreated SystemTime="{now_iso}" />
+    <Computer>DESKTOP-T0VNRLI</Computer>
+  </System>
+  <EventData>
+    <Data Name="SubjectUserName">PC1</Data>
+    <Data Name="NewProcessName">C:\\Windows\\System32\\cmd.exe</Data>
+    <Data Name="CommandLine">cmd.exe /c "hostname &amp; ver &amp; systeminfo"</Data>
+  </EventData>
+</Event>
+""".strip()
+
+    engine.process_xml_record(
+        xml_t1082,
+        remote_agent_ip="192.168.17.128",
+        remote_agent_host="DESKTOP-T0VNRLI",
+    )
+    records = [json.loads(line) for line in alerts_file.read_text(encoding="utf-8").splitlines()]
+    ev_rows = [r for r in records if r.get("event") == "WINDOWS_EVENT"]
+    assert len(ev_rows) == 1
+    assert "T1082" in ev_rows[0]["mitre_attack"]
+    assert "[MITRE: T1082 (System Information Discovery)" in ev_rows[0]["detail"]
+    assert "DESKTOP-T0VNRLI [192.168.17.128]" == ev_rows[0]["host"]
