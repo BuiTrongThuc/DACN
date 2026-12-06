@@ -289,7 +289,12 @@ class LiveMonitorEngine:
         event_record_id: str | None = None,
         event_time: str | None = None,
         source_channel: str = "local",
+        mitre_attack: tuple[str, ...] = (),
     ) -> None:
+        mitre_badge = format_mitre_badge(mitre_attack)
+        formatted_detail = (
+            f"{mitre_badge} | {detail}" if (mitre_badge and detail) else (mitre_badge or detail)
+        )
         record = {
             "timestamp": event_time or datetime.now(timezone.utc).isoformat(),
             "event": "WINDOWS_EVENT",
@@ -298,7 +303,8 @@ class LiveMonitorEngine:
             "event_record_id": event_record_id or "",
             "host": host,
             "username": user,
-            "detail": detail[:1500],
+            "mitre_attack": list(mitre_attack),
+            "detail": formatted_detail[:1500],
         }
         with self.live_alerts_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -344,19 +350,23 @@ class LiveMonitorEngine:
             if display_host:
                 self.host_counter[display_host] += 1
 
-            interesting_ids = {4688, 4104, 4625, 4624, 4720, 4732, 4728, 4698, 7045, 1102, 5140, 1, 3, 13}
+            interesting_ids = {4688, 4104, 4625, 4624, 4720, 4732, 4728, 4698, 7045, 1102, 5140, 1, 3, 12, 13, 23}
             if ev.event_id in interesting_ids:
                 detail = ev.command_line or ev.executable or (
                     f"source_ip={ev.source_ip}" if ev.source_ip else ""
                 )
+                ev_mitre = infer_mitre_attack((ev,))
+                ev_badge = format_mitre_badge(ev_mitre)
                 if not self.quiet:
                     tag_color = C.MAGENTA if is_remote else C.CYAN
+                    mitre_str = f" {C.MAGENTA}{ev_badge}{C.RESET}" if ev_badge else ""
                     print(
                         f"{C.DIM}[{_now()}]{C.RESET} "
                         f"{tag_color}[{source_tag}]{C.RESET} "
                         f"{C.CYAN}EID={ev.event_id:5d}{C.RESET} "
                         f"host={display_host[:28]:28s} "
-                        f"user={(ev.username or '?')[:14]:14s} "
+                        f"user={(ev.username or '?')[:14]:14s}"
+                        f"{mitre_str} "
                         f"{C.DIM}{detail[:52]}{C.RESET}"
                     )
                 self._write_audit_event(
@@ -367,6 +377,7 @@ class LiveMonitorEngine:
                     event_record_id=ev.event_record_id,
                     event_time=ev.timestamp.isoformat(),
                     source_channel=source_channel,
+                    mitre_attack=ev_mitre,
                 )
 
             # 1. Authentication behavior detector (SMB Brute Force / Password Spraying 4625/4624)
