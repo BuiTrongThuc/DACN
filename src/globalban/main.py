@@ -2,9 +2,11 @@
 
 import argparse
 from datetime import datetime, timezone
+from ipaddress import ip_address
 import json
 import logging
 from pathlib import Path
+import threading
 
 from globalban.ai.client import AIClient
 from globalban.agent.router import choose_tools
@@ -20,6 +22,10 @@ from globalban.ingestion.parser import (
     parse_auth_line,
     parse_windows_event,
     parse_windows_security_event,
+)
+from globalban.ingestion.remote_server import (
+    RemoteIngestConfig as ServerIngestConfig,
+    RemoteIngestServer,
 )
 from globalban.ingestion.windows_source import follow_windows_events
 from globalban.models.events import WindowsEvent
@@ -41,10 +47,23 @@ def _handle_windows_event(
     ai_client: AIClient | None,
     action_enforcer: ActionEnforcer,
     risk_candidate=None,
-) -> None:
+    fallback_source_ip=None,
+) -> dict | None:
     candidate = risk_candidate or correlator.add(event)
     if candidate is None:
-        return
+        return None
+    if candidate.source_ip is None and fallback_source_ip is not None:
+        from globalban.detection.sequence import RiskCandidate
+
+        candidate = RiskCandidate(
+            timestamp=candidate.timestamp,
+            host=candidate.host,
+            username=candidate.username,
+            source_ip=fallback_source_ip,
+            score=candidate.score,
+            reasons=candidate.reasons,
+            event_ids=candidate.event_ids,
+        )
     tool_plan = choose_tools((event,), risk_score=candidate.score)
     audit.record(
         "windows_risk_detected",
@@ -136,25 +155,25 @@ def _handle_windows_event(
             result=outcome.message,
             mitre_attack=list(outcome.mitre_attack),
         )
-    try:
-        live_alert_path = Path("globalban-live-alerts.jsonl")
-        prevention_summary = [
+    live_record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "event": "LIVE_ALERT",
+        "event_record_id": event.event_record_id or "",
+        "score": candidate.score,
+        "host": event.host or "WINDOWS-HOST",
+        "username": event.username or "unknown",
+        "source_ip": str(candidate.source_ip) if candidate.source_ip else "",
+        "event_ids": list(candidate.event_ids),
+        "reasons": list(candidate.reasons) + [
             f"[ĐÃ TỰ ĐỘNG NGĂN CHẶN: {o.action_type}] {o.target} tại {o.location}"
             for o in outcomes
-        ]
-        live_record = {
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "event": "LIVE_ALERT",
-            "event_record_id": event.event_record_id or "",
-            "score": candidate.score,
-            "host": event.host or "WINDOWS-HOST",
-            "username": event.username or "unknown",
-            "event_ids": list(candidate.event_ids),
-            "reasons": list(candidate.reasons) + prevention_summary,
-            "severity": "CRITICAL" if candidate.score >= 90 else "HIGH",
-            "auto_prevented": bool(outcomes),
-            "prevention_actions": [o.to_dict() for o in outcomes],
-        }
+        ],
+        "severity": "CRITICAL" if candidate.score >= 90 else "HIGH",
+        "auto_prevented": bool(outcomes),
+        "prevention_actions": [o.to_dict() for o in outcomes],
+    }
+    try:
+        live_alert_path = Path("globalban-live-alerts.jsonl")
         with live_alert_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(live_record, ensure_ascii=False) + "\n")
     except OSError:
@@ -188,6 +207,7 @@ def _handle_windows_event(
                 command=result.command if result else (),
                 result=result.message if result else "action executed by autonomous agent",
             )
+    return live_record
 
 
 def _handle_candidate(
@@ -303,6 +323,79 @@ def run(
             ai_client = AIClient(base_url=config.ai.base_url, model=config.ai.model)
         except Exception as exc:
             logger.warning("AI advisory enabled but unavailable: %s", exc)
+    state_lock = threading.Lock()
+    remote_server: RemoteIngestServer | None = None
+
+    def _process_remote_xml(xml_line: str, agent_ip: str, agent_host: str) -> dict | None:
+        ev = parse_windows_security_event(xml_line)
+        if ev is None:
+            return None
+        base_host = ev.host or agent_host or "VMWARE-RED"
+        display_host = (
+            f"{base_host} [{agent_ip}]"
+            if agent_ip and agent_ip not in base_host
+            else base_host
+        )
+        ev = WindowsEvent(
+            timestamp=ev.timestamp,
+            event_id=ev.event_id,
+            provider=ev.provider,
+            fields=ev.fields,
+            host=display_host,
+            raw=ev.raw,
+        )
+        fallback_ip = None
+        if config.remote_ingest.block_remote_agent_ip and agent_ip:
+            try:
+                fallback_ip = ip_address(agent_ip)
+            except ValueError:
+                fallback_ip = None
+        with state_lock:
+            logger.info(
+                "Windows event observed [VMWARE %s]: id=%d provider=%s host=%s",
+                agent_ip,
+                ev.event_id,
+                ev.provider,
+                ev.host or "-",
+            )
+            beh_cand = behavior.add(ev)
+            return _handle_windows_event(
+                ev,
+                correlator=correlator,
+                audit=audit,
+                ai_client=ai_client,
+                action_enforcer=action_enforcer,
+                risk_candidate=beh_cand,
+                fallback_source_ip=fallback_ip,
+            )
+
+    if config.remote_ingest.enabled:
+        try:
+            remote_server = RemoteIngestServer(
+                ServerIngestConfig(
+                    enabled=True,
+                    bind_host=config.remote_ingest.bind_host,
+                    port=config.remote_ingest.port,
+                    auth_token=config.remote_ingest.auth_token,
+                    block_remote_agent_ip=config.remote_ingest.block_remote_agent_ip,
+                ),
+                on_event=_process_remote_xml,
+            )
+            remote_server.start_in_background()
+            logger.info(
+                "Remote VMware Ingest Server listening on %s:%d",
+                config.remote_ingest.bind_host,
+                remote_server.actual_port,
+            )
+        except OSError as exc:
+            logger.warning(
+                "Remote VMware Ingest Server could not bind %s:%d (%s) — continuing local monitoring",
+                config.remote_ingest.bind_host,
+                config.remote_ingest.port,
+                exc,
+            )
+            remote_server = None
+
     if config.ingestion.source == "windows_event_log":
         logger.info("Polling Windows Event Log channels: %s", config.ingestion.log_names)
         records = follow_windows_events(
@@ -319,95 +412,100 @@ def run(
             poll_interval_seconds=config.ingestion.poll_interval_seconds,
         )
 
-    for line in records:
-        windows_event = parse_windows_security_event(line)
-        if windows_event is not None:
-            logger.info(
-                "Windows event observed: id=%d provider=%s host=%s",
-                windows_event.event_id,
-                windows_event.provider,
-                windows_event.host or "-",
-            )
-            tool_plan = choose_tools((windows_event,))
-            if (
-                windows_event.event_id in _HIGH_SIGNAL_EVENT_IDS
-                or tool_plan.behavioral_indicators
-            ):
-                source = mask_ip(windows_event.source_ip) if windows_event.source_ip else "-"
-                logger.warning(
-                    "Suspicious Windows event: id=%d provider=%s host=%s user=%s source=%s tools=%s hypotheses=%s mitre=%s indicators=%s",
-                    windows_event.event_id,
-                    windows_event.provider,
-                    windows_event.host or "-",
-                    windows_event.username or "-",
-                    source,
-                    ",".join(tool_plan.tools),
-                    "; ".join(tool_plan.attack_hypotheses) or "-",
-                    ",".join(tool_plan.mitre_attack) or "-",
-                    "; ".join(tool_plan.behavioral_indicators),
-                )
-                audit.record(
-                    "tool_plan_selected",
-                    event_id=windows_event.event_id,
-                    provider=windows_event.provider,
-                    selected_tools=list(tool_plan.tools),
-                    attack_hypotheses=list(tool_plan.attack_hypotheses),
-                    mitre_attack=list(tool_plan.mitre_attack),
-                    behavioral_indicators=list(tool_plan.behavioral_indicators),
-                    requires_approval=tool_plan.requires_approval,
-                )
-            behavior_candidate = behavior.add(windows_event)
-            _handle_windows_event(
-                windows_event,
-                correlator=correlator,
-                audit=audit,
-                ai_client=ai_client,
-                action_enforcer=action_enforcer,
-                risk_candidate=behavior_candidate,
-            )
-            if windows_event.event_id == 4625:
-                event = parse_windows_event(line)
-                if event is not None and event.failed:
-                    source_network = mask_ip(event.source_ip)
-                    logger.warning(
-                        "Windows failed logon observed: source=%s user=%s event_id=4625 tools=%s hypotheses=%s mitre=%s",
-                        source_network,
-                        event.username,
-                        ",".join(tool_plan.tools),
-                        "; ".join(tool_plan.attack_hypotheses) or "-",
-                        ",".join(tool_plan.mitre_attack) or "-",
+    try:
+        for line in records:
+            with state_lock:
+                windows_event = parse_windows_security_event(line)
+                if windows_event is not None:
+                    logger.info(
+                        "Windows event observed: id=%d provider=%s host=%s",
+                        windows_event.event_id,
+                        windows_event.provider,
+                        windows_event.host or "-",
                     )
-                    audit.record(
-                        "windows_failed_logon_observed",
-                        source_network=source_network,
-                        username=event.username,
-                        event_id=4625,
-                    )
-                    candidate = aggregator.add(event)
-                    if candidate is not None:
-                        _handle_candidate(
-                            candidate,
-                            policy=policy,
-                            blocker=blocker,
-                            audit=audit,
-                            notifier=notifier,
-                            ai_client=ai_client,
+                    tool_plan = choose_tools((windows_event,))
+                    if (
+                        windows_event.event_id in _HIGH_SIGNAL_EVENT_IDS
+                        or tool_plan.behavioral_indicators
+                    ):
+                        source = mask_ip(windows_event.source_ip) if windows_event.source_ip else "-"
+                        logger.warning(
+                            "Suspicious Windows event: id=%d provider=%s host=%s user=%s source=%s tools=%s hypotheses=%s mitre=%s indicators=%s",
+                            windows_event.event_id,
+                            windows_event.provider,
+                            windows_event.host or "-",
+                            windows_event.username or "-",
+                            source,
+                            ",".join(tool_plan.tools),
+                            "; ".join(tool_plan.attack_hypotheses) or "-",
+                            ",".join(tool_plan.mitre_attack) or "-",
+                            "; ".join(tool_plan.behavioral_indicators),
                         )
-            continue
+                        audit.record(
+                            "tool_plan_selected",
+                            event_id=windows_event.event_id,
+                            provider=windows_event.provider,
+                            selected_tools=list(tool_plan.tools),
+                            attack_hypotheses=list(tool_plan.attack_hypotheses),
+                            mitre_attack=list(tool_plan.mitre_attack),
+                            behavioral_indicators=list(tool_plan.behavioral_indicators),
+                            requires_approval=tool_plan.requires_approval,
+                        )
+                    behavior_candidate = behavior.add(windows_event)
+                    _handle_windows_event(
+                        windows_event,
+                        correlator=correlator,
+                        audit=audit,
+                        ai_client=ai_client,
+                        action_enforcer=action_enforcer,
+                        risk_candidate=behavior_candidate,
+                    )
+                    if windows_event.event_id == 4625:
+                        event = parse_windows_event(line)
+                        if event is not None and event.failed:
+                            source_network = mask_ip(event.source_ip)
+                            logger.warning(
+                                "Windows failed logon observed: source=%s user=%s event_id=4625 tools=%s hypotheses=%s mitre=%s",
+                                source_network,
+                                event.username,
+                                ",".join(tool_plan.tools),
+                                "; ".join(tool_plan.attack_hypotheses) or "-",
+                                ",".join(tool_plan.mitre_attack) or "-",
+                            )
+                            audit.record(
+                                "windows_failed_logon_observed",
+                                source_network=source_network,
+                                username=event.username,
+                                event_id=4625,
+                            )
+                            candidate = aggregator.add(event)
+                            if candidate is not None:
+                                _handle_candidate(
+                                    candidate,
+                                    policy=policy,
+                                    blocker=blocker,
+                                    audit=audit,
+                                    notifier=notifier,
+                                    ai_client=ai_client,
+                                )
+                    continue
 
-        event = parse_auth_line(line)
-        if event is None:
-            continue
-        candidate = aggregator.add(event)
-        if candidate is not None:
-            _handle_candidate(
-                candidate,
-                policy=policy,
-                blocker=blocker,
-                audit=audit,
-                notifier=notifier,
-                ai_client=ai_client,
-            )
+                event = parse_auth_line(line)
+                if event is None:
+                    continue
+                candidate = aggregator.add(event)
+                if candidate is not None:
+                    _handle_candidate(
+                        candidate,
+                        policy=policy,
+                        blocker=blocker,
+                        audit=audit,
+                        notifier=notifier,
+                        ai_client=ai_client,
+                    )
+    finally:
+        if remote_server is not None:
+            remote_server.stop()
 
 
 def main() -> None:
