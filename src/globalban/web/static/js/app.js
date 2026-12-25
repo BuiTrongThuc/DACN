@@ -484,5 +484,50 @@ api.connectStream((type, payload) => {
   }
 });
 
+/* Live Auto-Refresh for Red Team / Prevention / Overview telemetry written by external receiver/live_monitor */
+let livePollBusy = false;
+setInterval(async () => {
+  if (livePollBusy) return;
+  const drawerOpen = !document.getElementById("forensic-drawer")?.classList.contains("is-hidden");
+  const modalOpen = !document.getElementById("modal-backdrop")?.classList.contains("is-hidden");
+  if (drawerOpen || modalOpen) return;
+
+  if (state.route === "triage") {
+    livePollBusy = true;
+    try {
+      const next = await api.getLiveAlerts({ limit: 150 });
+      const prevSig = `${state.liveData?.running}:${state.liveData?.kpis?.total}:${state.liveData?.items?.length}:${state.liveData?.items?.[0]?.id}:${state.liveData?.items?.[0]?.timestamp}`;
+      const nextSig = `${next?.running}:${next?.kpis?.total}:${next?.items?.length}:${next?.items?.[0]?.id}:${next?.items?.[0]?.timestamp}`;
+      if (prevSig !== nextSig) {
+        state.liveData = next;
+        renderActiveView();
+      }
+    } catch {
+      // ignore transient poll error
+    } finally {
+      livePollBusy = false;
+    }
+  } else if (state.route === "prevention") {
+    livePollBusy = true;
+    try {
+      const next = await api.getPrevention({
+        mode: state.prevMode,
+        action: state.prevAction,
+        query: state.prevQuery,
+      });
+      const prevSig = `${state.preventionData?.summary?.total}:${state.preventionData?.items?.length}:${state.preventionData?.items?.[0]?.timestamp}`;
+      const nextSig = `${next?.summary?.total}:${next?.items?.length}:${next?.items?.[0]?.timestamp}`;
+      if (prevSig !== nextSig) {
+        state.preventionData = next;
+        renderActiveView();
+      }
+    } catch {
+      // ignore transient poll error
+    } finally {
+      livePollBusy = false;
+    }
+  }
+}, 3000);
+
 /* Initial Boot */
 loadRouteData("overview");

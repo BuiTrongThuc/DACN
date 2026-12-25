@@ -366,7 +366,7 @@ export function renderTriage(container, state, actions) {
     <section class="gb-card">
       <div class="gb-card-header">
         <div class="gb-filter-group">
-          ${["", "CRITICAL", "HIGH", "PREVENTED"]
+          ${["", "CRITICAL", "HIGH", "PREVENTED", "EVENT"]
             .map(
               (f) => `<button class="gb-chip ${sevFilter === f ? "is-active" : ""}" data-tr-sev="${f}">${f || "ALL"}</button>`
             )
