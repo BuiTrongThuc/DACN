@@ -12,6 +12,7 @@ Chạy:    python C:\\redteam-harness\\redteam_gui.py
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
@@ -20,13 +21,16 @@ import traceback
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
-# Đảm bảo import được run_campaign và các thư viện liên quan
+# Đảm bảo import được run_campaign, attack_simulator và redteam_web
 # ---------------------------------------------------------------------------
 HARNESS_DIR = Path(__file__).parent
+PROJECT_ROOT = HARNESS_DIR.parent
 sys.path.insert(0, str(HARNESS_DIR))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 # Thêm đường dẫn src để load mô-đun phân tích
-SOURCE_DIR = HARNESS_DIR.parent / "src"
+SOURCE_DIR = PROJECT_ROOT / "src"
 if SOURCE_DIR.exists() and str(SOURCE_DIR) not in sys.path:
     sys.path.insert(0, str(SOURCE_DIR))
 
@@ -303,12 +307,14 @@ class TechniqueButton(QWidget):
 # ===========================================================================
 class RedTeamStudio(QMainWindow):
 
-    def __init__(self):
+    def __init__(self, service=None):
         super().__init__()
-        # Import run_campaign động (đảm bảo đường dẫn đúng)
+        from attack_simulator.service import RedTeamConsoleService
+
+        self.service = service or RedTeamConsoleService(harness_dir=HARNESS_DIR)
+        # Import run_campaign động qua service dùng chung
         try:
-            import run_campaign as rc
-            self.rc = rc
+            self.rc = self.service.get_run_campaign_module()
             self._import_ok = True
         except Exception as exc:
             self._import_ok = False
@@ -1004,14 +1010,36 @@ class RedTeamStudio(QMainWindow):
 # ===========================================================================
 # Entry point
 # ===========================================================================
-def main():
+def main(argv: list[str] | None = None):
     # Đảm bảo encoding UTF-8
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if hasattr(sys.stderr, "reconfigure"):
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-    app = QApplication(sys.argv)
+    parser = argparse.ArgumentParser(
+        description="GlobalBan Red Team Studio — Enterprise Console & Legacy Qt Runner"
+    )
+    parser.add_argument(
+        "--legacy",
+        "--legacy-qt",
+        dest="legacy_qt",
+        action="store_true",
+        help="Mở giao diện PySide6 truyền thống",
+    )
+    parser.add_argument(
+        "--web-only",
+        action="store_true",
+        help="Mở Console mới bằng trình duyệt web cục bộ thay vì Edge WebView2",
+    )
+    args, qt_args = parser.parse_known_args(argv)
+
+    if not args.legacy_qt:
+        from redteam_web import launch_redteam_console
+
+        raise SystemExit(launch_redteam_console(web_only=args.web_only))
+
+    app = QApplication([sys.argv[0], *qt_args])
     app.setApplicationName("GlobalBan Red Team Studio")
     app.setOrganizationName("DACN-2026")
 

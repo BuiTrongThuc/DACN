@@ -21,6 +21,7 @@ from attack_simulator.cli.runner import (
 )
 from attack_simulator.core.evaluator import resolve_default_globalban_root
 from attack_simulator.core.models import SCENARIO_CATALOG
+from attack_simulator.service import RedTeamConsoleService
 from attack_simulator.ui import launch_gui
 from config import (
     DEFAULT_BENIGN_COUNT,
@@ -40,7 +41,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="GlobalBan Red-Team Adversary Studio & Benchmark Suite (Modular)"
     )
-    parser.add_argument("--gui", action="store_true", help="Mở giao diện đồ họa hiện đại (mặc định)")
+    parser.add_argument("--gui", action="store_true", help="Mở GlobalBan Red Team Console hiện đại (mặc định)")
+    parser.add_argument("--web-only", action="store_true", help="Chạy backend FastAPI và mở bằng trình duyệt thay vì Edge WebView2")
+    parser.add_argument("--legacy", "--legacy-tk", dest="legacy_tk", action="store_true", help="Mở giao diện Tkinter truyền thống")
     parser.add_argument("--cli", action="store_true", help="Chạy chế độ dòng lệnh tự động (CLI Batch Mode)")
     parser.add_argument("-i", "--interactive", action="store_true", help="Chạy menu tương tác trên terminal")
     parser.add_argument("-s", "--scenarios", nargs="*", default=None, help="Chọn kịch bản: all hoặc 1,2,3,4,5,6")
@@ -77,8 +80,18 @@ def main(argv: list[str] | None = None) -> int:
             globalban_root=args.globalban_root,
         )
 
-    launch_gui(output_dir=args.output_dir, globalban_root=args.globalban_root)
-    return 0
+    if args.legacy_tk:
+        svc = RedTeamConsoleService(output_dir=args.output_dir, globalban_root=args.globalban_root)
+        launch_gui(output_dir=args.output_dir, globalban_root=args.globalban_root, service=svc)
+        return 0
+
+    from redteam_web import launch_redteam_console
+
+    return launch_redteam_console(
+        output_dir=args.output_dir,
+        globalban_root=args.globalban_root,
+        web_only=args.web_only,
+    )
 
 
 if __name__ == "__main__":

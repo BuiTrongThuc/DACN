@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GlobalBan | Red Team Attack Console</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Global Command Bar (44px fixed) -->
+    <header class="command-bar">
+      <div class="cmd-left">
+        <div class="brand-mark">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+        </div>
+        <div class="brand-title">
+          <span class="brand-name">GLOBALBAN</span>
+          <span class="brand-sub" data-i18n="brand_sub">RED TEAM CONSOLE</span>
+        </div>
+
+        <button id="pill-bridge" class="status-pill pill-unknown" type="button" title="Test Blue Team connection">
+          <span class="dot"></span>
+          <span id="pill-bridge-text">Blue 192.168.17.1:8765 · Checking</span>
+        </button>
+
+        <button id="pill-mode" class="status-pill pill-safe" type="button" title="Toggle Safe Simulation vs Live Approved Mode">
+          <span class="dot"></span>
+          <span id="pill-mode-text">SIMULATION SAFE</span>
+        </button>
+
+        <button id="pill-forwarder" class="status-pill pill-muted" type="button" title="Toggle red_forwarder.py">
+          <span class="dot"></span>
+          <span id="pill-forwarder-text">Forwarder: OFF</span>
+        </button>
+      </div>
+
+      <div class="cmd-right">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="vi">VI</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <button id="btn-global-campaign" class="btn-cta btn-crimson" type="button">
+          <span id="btn-global-campaign-label">Launch 24-Tech Campaign</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Body -->
+    <div class="workspace">
+      <!-- Sidebar (3 groups, no numeric prefixes) -->
+      <aside class="sidebar">
+        <nav class="nav-groups">
+          <div class="nav-group">
+            <div class="nav-group-label" data-i18n="grp_ops">OPERATIONS</div>
+            <button class="nav-item active" data-route="command" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="3" y="3" width="7" height="9" rx="1"></rect>
+                <rect x="14" y="3" width="7" height="5" rx="1"></rect>
+                <rect x="14" y="12" width="7" height="9" rx="1"></rect>
+                <rect x="3" y="16" width="7" height="5" rx="1"></rect>
+              </svg>
+              <span data-i18n="nav_command">Attack Command</span>
+            </button>
+            <button class="nav-item" data-route="matrix" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="9"></circle>
+                <circle cx="12" cy="12" r="4"></circle>
+                <line x1="12" y1="2" x2="12" y2="5"></line>
+                <line x1="12" y1="19" x2="12" y2="22"></line>
+                <line x1="2" y1="12" x2="5" y2="12"></line>
+                <line x1="19" y1="12" x2="22" y2="12"></line>
+              </svg>
+              <span data-i18n="nav_matrix">MITRE ATT&amp;CK Matrix</span>
+            </button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-label" data-i18n="grp_sim">SIMULATION &amp; BENCHMARK</div>
+            <button class="nav-item" data-route="benchmark" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <line x1="18" y1="20" x2="18" y2="10"></line>
+                <line x1="12" y1="20" x2="12" y2="4"></line>
+                <line x1="6" y1="20" x2="6" y2="14"></line>
+              </svg>
+              <span data-i18n="nav_benchmark">Purple Benchmark</span>
+            </button>
+            <button class="nav-item" data-route="xmllab" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="16 18 22 12 16 6"></polyline>
+                <polyline points="8 6 2 12 8 18"></polyline>
+              </svg>
+              <span data-i18n="nav_xmllab">XML &amp; Payload Lab</span>
+            </button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-label" data-i18n="grp_handoff">DELIVERY &amp; HANDOFF</div>
+            <button class="nav-item" data-route="atomic" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                <polyline points="9 12 11 14 15 10"></polyline>
+              </svg>
+              <span data-i18n="nav_atomic">Atomic &amp; Handoff</span>
+            </button>
+            <button class="nav-item" data-route="bridge" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="3"></circle>
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+              </svg>
+              <span data-i18n="nav_bridge">Bridge &amp; Settings</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-meta-row">
+            <span class="meta-k" data-i18n="sb_target">Target Blue</span>
+            <span class="meta-v mono" id="sb-target-ip">192.168.17.1:8765</span>
+          </div>
+          <div class="sidebar-meta-row">
+            <span class="meta-k" data-i18n="sb_campaign">Campaign</span>
+            <span class="meta-v" id="sb-campaign-state">Idle · 0/24</span>
+          </div>
+          <div class="sidebar-meta-row">
+            <span class="meta-k">SSE Stream</span>
+            <span class="meta-v text-emerald" id="sb-sse-state">Connected</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Screen Viewport -->
+      <main id="view-container" class="main-viewport"></main>
+    </div>
+  </div>
+
+  <!-- Slide-Over Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="drawer-panel" class="drawer-panel hidden" aria-hidden="true">
+    <div class="drawer-header">
+      <div>
+        <div id="drawer-kicker" class="drawer-kicker">DETAIL</div>
+        <h2 id="drawer-title" class="drawer-title">—</h2>
+      </div>
+      <button id="drawer-close" class="icon-btn" type="button" aria-label="Close drawer">✕</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <!-- Toast Container -->
+  <div id="toast-root" class="toast-root"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

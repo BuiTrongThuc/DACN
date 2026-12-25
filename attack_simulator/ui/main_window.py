@@ -30,7 +30,7 @@ from attack_simulator.core.evaluator import (
     run_unified_evaluation,
 )
 from attack_simulator.core.models import SCENARIO_CATALOG, SimulatedRecord
-from attack_simulator.generator import WindowsAttackLogGenerator, export_dataset_files
+from attack_simulator.service import RedTeamConsoleService
 from attack_simulator.ui.charts import draw_confusion_matrix, draw_mitre_bar_chart
 from attack_simulator.ui.tabs import (
     build_detections_tab,
@@ -83,8 +83,13 @@ class ModernRedTeamStudioApp:
         root: tk.Tk,
         output_dir: Path | None = None,
         globalban_root: Path | None = None,
+        service: RedTeamConsoleService | None = None,
     ) -> None:
         self.root = root
+        self.service = service or RedTeamConsoleService(
+            output_dir=output_dir,
+            globalban_root=globalban_root,
+        )
         self.root.title(
             "GlobalBan Red-Team Studio  ·  MITRE ATT&CK Adversary Emulation & UEBA Benchmark"
         )
@@ -583,34 +588,25 @@ class ModernRedTeamStudioApp:
             out_dir = Path(self.output_dir_var.get())
             gb_str  = self.globalban_dir_var.get().strip()
             gb_root = Path(gb_str) if gb_str else None
+            self.service.globalban_root = gb_root
+            self.service.output_dir = out_dir
 
-            gen = WindowsAttackLogGenerator(seed=int(self.seed_var.get()))
-            records = gen.generate_dataset(
-                selected_scenarios=selected,
+            self.service.generate_and_evaluate(
+                scenarios=selected,
                 campaigns_per_scenario=max(1, int(self.campaigns_var.get())) if selected else 0,
                 benign_count=max(0, int(self.benign_var.get())),
                 fp_noise_count=max(0, int(self.fp_noise_var.get())),
-            )
-            self.last_records = records
-
-            jsonl_path = out_dir / "simulated_windows_eval.jsonl"
-            xml_path   = out_dir / "simulated_windows_events.xml"
-            export_dataset_files(records, jsonl_path, xml_path)
-            self.last_jsonl_path = jsonl_path
-            self.last_xml_path   = xml_path
-
-            report = run_unified_evaluation(
-                jsonl_path=jsonl_path,
-                xml_path=xml_path,
-                globalban_root=gb_root,
+                seed=int(self.seed_var.get()),
                 evaluate_ueba=bool(self.ueba_var.get()),
                 evaluate_lolbin=bool(self.lolbin_var.get()),
                 output_dir=out_dir,
             )
+            self.last_records = list(self.service.last_records)
+            self.last_jsonl_path = self.service.last_jsonl_path
+            self.last_xml_path = self.service.last_xml_path
+            report = self.service.last_report
+            assert report is not None
             self.last_report = report
-            (out_dir / "evaluation_report.json").write_text(
-                json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
-            )
 
             self._update_all_views(report)
             self.status_var.set(
