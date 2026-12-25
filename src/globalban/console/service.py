@@ -782,7 +782,7 @@ class GlobalBanConsoleService:
                 raise FileNotFoundError(f"Config not found: {cfg_path}")
             app_cfg = load_config(cfg_path)
             self._prepare_local_ai_bg(app_cfg.ai)
-            cmd = [sys.executable, "-m", "globalban.main", "--config", str(cfg_path)]
+            cmd = [sys.executable, "-u", "-m", "globalban.main", "--config", str(cfg_path)]
             cmd.append("--live" if self._live_mode else "--dry-run")
             proc = subprocess.Popen(
                 cmd,
@@ -820,14 +820,16 @@ class GlobalBanConsoleService:
                     self._alert_count += int("WARNING" in line or "risk" in line.lower())
                     self._ingest_line_locked(line)
                 self._publish_event("log", entry)
-        rc = proc.poll()
+        rc = proc.wait()
+        snap: dict[str, Any] | None = None
         with self._lock:
             if self._process is proc:
                 self._process = None
-                self._status_key = "exited" if rc not in (None, 0) else "stopped"
-                self._status_detail = str(rc) if rc not in (None, 0) else None
+                self._status_key = "exited" if rc != 0 else "stopped"
+                self._status_detail = str(rc) if rc != 0 else None
                 snap = self.get_snapshot()
-        self._publish_event("snapshot", snap)
+        if snap is not None:
+            self._publish_event("snapshot", snap)
 
     def _ingest_line_locked(self, line: str) -> None:
         if (
