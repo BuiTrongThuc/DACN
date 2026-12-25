@@ -5,15 +5,23 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from globalban.agent.assistant import (
     SYSTEM_PERSONA_PROMPT,
     NaturalLanguageAgent,
     classify_intent,
+    local_react_steps_enabled,
     sanitize_untrusted_log_text,
     select_model_for_query,
     select_specialized_model_route,
 )
 from globalban.ingestion.parser import parse_windows_security_event
+
+
+@pytest.fixture(autouse=True)
+def disable_local_llm_network_for_unit_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK", "1")
 
 
 def test_classify_intent_vietnamese_and_english() -> None:
@@ -127,6 +135,21 @@ def test_model_routing_small_vs_large() -> None:
     assert len(judge_route.fallback_chain) >= 3
 
 
+def test_model_selected_react_is_enabled_by_default_and_can_be_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK", raising=False)
+    monkeypatch.delenv("GLOBALBAN_ENABLE_LLM_REACT_STEPS", raising=False)
+    assert local_react_steps_enabled() is True
+
+    monkeypatch.setenv("GLOBALBAN_ENABLE_LLM_REACT_STEPS", "false")
+    assert local_react_steps_enabled() is False
+
+    monkeypatch.setenv("GLOBALBAN_ENABLE_LLM_REACT_STEPS", "1")
+    monkeypatch.setenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK", "1")
+    assert local_react_steps_enabled() is False
+
+
 def test_memory_history_and_summarization_compaction(tmp_path: Path) -> None:
     agent = NaturalLanguageAgent(
         alerts_path=tmp_path / "alerts.jsonl",
@@ -224,17 +247,20 @@ def test_natural_language_agent_answers_with_evidence_and_tools(tmp_path: Path) 
     )
 
     resp_explain = agent.ask("Giải thích tại sao cảnh báo CRITICAL trên máy DESKTOP-3K305I1 bị 95 điểm?")
+    assert resp_explain.mode == "offline_rag_engine"
+    assert "Offline ReAct fallback" in resp_explain.model_used
+    assert "local LLM unavailable" in resp_explain.model_used
     assert resp_explain.evidence_count == 2
     assert "DESKTOP-3K305I1" in resp_explain.answer
     assert "95/100" in resp_explain.answer
     assert "EventRecordID=10502" in resp_explain.answer
     assert "2026-11-26 08:00:02" in resp_explain.answer
     assert "T1059.001" in resp_explain.mitre_techniques
-    assert "policy_gate" in resp_explain.selected_tools
     assert len(resp_explain.react_trace) >= 2
     react_actions = [step["action"] for step in resp_explain.react_trace]
     assert "process_monitor" in react_actions
     assert "security_event_collector" in react_actions
     assert "threat_intelligence_lookup" in react_actions
+    assert resp_explain.selected_tools == tuple(dict.fromkeys(react_actions))
     for section in ("• Mức độ:", "• Giải thích:", "• Bằng chứng:", "• Kỹ thuật MITRE:", "• Bước tiếp theo:"):
         assert section in resp_explain.answer

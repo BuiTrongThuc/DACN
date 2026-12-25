@@ -43,10 +43,10 @@ Theo mặc định, thay đổi tường lửa bị vô hiệu hóa. Muốn bậ
 tường lửa cho hệ điều hành, đặt `actions.dry_run: false` và chạy với quyền
 phù hợp. Hãy xem lại lệnh và thử trên hệ thống tạm trước khi bật.
 
-Bản ghi XML Windows Security Event 4625 cũng được bộ phân tích tiếp nhận. Khi
-vượt ngưỡng thất bại đã cấu hình, ứng dụng AI tùy chọn chỉ nhận mạng đã che
-thông tin và các số liệu tổng hợp thông qua proxy Ubuntu; nhật ký Windows thô
-không bao giờ được gửi tới API.
+Bản ghi XML Windows Security Event 4625 cũng được bộ phân tích tiếp nhận. AI
+tùy chọn chỉ kết nối tới Ollama hoặc LM Studio trên máy chạy ứng dụng hay
+mạng lab riêng; endpoint cloud bị từ chối. Nhật ký Windows thô không được gửi
+tới dịch vụ AI bên ngoài.
 
 Có thể cung cấp bí mật cấu hình qua biến môi trường; xem `.env.example`. Ứng
 dụng tải `.env` từ thư mục hiện tại hoặc thư mục gốc của kho mã nếu biến chưa
@@ -80,6 +80,76 @@ hay thay đổi Windows. Hãy cấu hình riêng và có chủ đích. Khả nă
 sự kiện phụ thuộc vào phiên bản Windows, cấu hình nhà cung cấp, chính sách
 kiểm tra, luật Sysmon và cài đặt Defender.
 
+### Chuyển tiếp Windows Event Log từ Red sang Blue trong lab
+
+Receiver mặc định chạy HTTP để phát triển cục bộ. Muốn nhận dữ liệu qua mạng,
+Blue phải cấu hình HTTPS và Bearer token; forwarder sẽ từ chối gửi nếu thiếu
+một trong hai. Token phải được Blue cấp, đặt trong môi trường tiến trình bằng
+cơ chế quản lý bí mật, tối thiểu 32 ký tự; không ghi token vào repo, dòng lệnh
+hay gửi token qua HTTP.
+
+Trên máy Blue (`192.168.52.136` trong lab hiện tại), dùng chứng thư có SAN
+khớp IP Blue và khóa riêng được bảo vệ. Token do Blue cấp được giữ trong user
+environment `GLOBALBAN_RECEIVER_TOKEN`; script khởi chạy nạp biến này mà không
+in giá trị ra terminal. Chạy từ thư mục gốc repo; allowlist mặc định chỉ gồm
+IP Red đã xác nhận (`192.168.52.134`):
+
+```powershell
+.\tools\start_blue_receiver.ps1
+```
+
+Receiver cho phép loopback và các IP được nêu bằng `--allow-client`; các client
+khác bị từ chối. Mỗi event XML được nhận sẽ được ghi thành `WINDOWS_EVENT` để
+dashboard hiển thị; chỉ event đạt ngưỡng UEBA mới thêm `LIVE_ALERT`. Chạy
+dashboard từ cùng thư mục repo để xem kết quả. HTTPS mode chỉ nhận JSON
+`schema_version=1.0`, có `telemetry_mode` là `live` hoặc `historical`, cùng
+`source`, `event` và XML gốc trong `xml`. Nếu CA ký chứng thư không nằm trong
+Windows trust store của Red, cung cấp riêng CA certificate bằng
+`-CaCertFile`; không tắt xác minh chứng thư. Chỉ mở cổng này trong mạng lab
+được kiểm soát; nếu Windows Firewall chặn kết nối, chỉ cho phép TCP 8500 từ IP
+Red đã xác nhận và gỡ luật sau buổi demo.
+Chỉ chuyển `certs\blue-ca.crt` sang Red; tuyệt đối không chuyển
+`certs\blue-ca.key` hoặc `certs\blue.key`.
+
+Chạy Red Team Studio không tự chuyển tiếp event. Trên máy Red, mở một terminal
+riêng trong repo để xem trước tối đa 100 event Windows Security và PowerShell
+Operational trong lookback mặc định 15 phút; preview không tạo request mạng:
+
+```powershell
+.\tools\forward_logs_to_blueteam.ps1 -BlueTeamIP "192.168.52.136" -Port 8500 -LookbackMinutes 15
+```
+
+Có thể đặt lookback từ 1 đến 1440 phút và giới hạn số event từ 1 đến 100 bằng
+các tham số `-LookbackMinutes` và `-MaxEvents`. Script chỉ đọc Windows Event
+Log hiện có; không chạy lệnh trong event và không tự theo dõi liên tục. Nếu Red
+Team Studio chỉ ghi log nội bộ, không tạo Windows Event Log, các log đó sẽ
+không được forward bằng script này.
+
+Sau khi Blue xác nhận HTTPS endpoint, token và hợp đồng ACK, đặt cùng token
+được Blue cấp vào môi trường Red qua secret manager. Khi đó mới bật gửi:
+
+```powershell
+.\tools\forward_logs_to_blueteam.ps1 -BlueTeamIP "192.168.52.136" -Port 8500 -LookbackMinutes 15 -CaCertFile .\certs\blue-ca.crt -Send
+```
+
+`-CaCertFile` chỉ cần khi CA chưa được cài vào trust store của Red. Bỏ tham số
+này nếu chứng thư được hệ điều hành tin cậy.
+
+Forwarder EVTX cũng mặc định chỉ preview, tối đa 100 event:
+
+```powershell
+python -m globalban.redteam.forwarder --input .\path\to\security.evtx --endpoint https://192.168.52.136:8500/api/log --max-events 100
+```
+
+Forwarder EVTX có thể gửi theo thứ tự thời gian sau khi receiver HTTPS đã được
+cấu hình, bằng cách đặt token được Blue cấp trong môi trường Red và thêm
+`--send` cùng `--ca-cert` nếu cần. Không lưu token vào repo hay gửi token bằng
+HTTP.
+
+Sender chỉ đọc EVTX và gửi XML event; không chạy lệnh trong log hay phát sinh
+hành vi tấn công. `/api/upload_evtx` chỉ lưu tệp lên Blue, không đưa từng event
+vào detector nên không dùng cho luồng live này.
+
 Để phát lại fixture an toàn, dùng `datasets/windows_events.xmll`. File chỉ
 chứa IP dùng cho tài liệu và sự kiện tổng hợp; không thực thi lệnh hay cuộc
 tấn công thật. Kiểm thử hồi quy phát lại nằm trong
@@ -111,11 +181,15 @@ Quy trình hiện được triển khai:
 Windows Event Log hoặc fixture
 	-> WindowsEvent đã chuẩn hóa
 	-> lọc trùng lặp và liên kết theo cửa sổ thời gian
-	-> đối chiếu 1. Luật Sigma Tĩnh (F1 = 0.6667) vs. 2. Điểm chuỗi hành vi UEBA theo từng (User, Host) (F1 = 0.8571) vs. 3. Hệ thống Kết hợp UEBA + ReAct + Sigma Động Tự Tiến Hóa (Adaptive & Self-Evolving Sigma, F1 = 1.0000)
+	-> đối chiếu Sigma vs. UEBA vs. kết hợp Sigma + UEBA trên cùng tập case có nhãn
 	-> RiskCandidate có thể kiểm toán & chuỗi băm SHA-256 chống chỉnh sửa log (Tamper-Evident Audit Hash Chain)
-	-> Vòng lặp ReAct với mô hình mở chạy Local (Ollama / LM Studio: Qwen / DeepSeek / Coder) tự chọn tool điều tra và tự động sinh luật Sigma YAML mới (`rules/dynamic_sigma_generated.yml`) khi bắt được ca tấn công mà Sigma Tĩnh bỏ sót (`case-07`, `case-08`, `case-09`)
-	-> Báo cáo định lượng (TP, FP, FN, Precision, Recall, F1, Thời gian phát hiện) & giải thích ca lệch
+	-> Vòng ReAct: mô hình local tự chọn tool điều tra, nhận quan sát và lặp đến kết luận
+	-> Báo cáo TP, FP, FN, Precision, Recall, F1, FPR, thời gian xử lý và phân tích ca lệch
 ```
+
+Benchmark tích hợp hiện dùng 11 kịch bản tổng hợp có nhãn và fallback ReAct xác
+định; số liệu trong báo cáo không phải đo production và không tính thời gian
+inference LLM. Trợ lý SOC live dùng mô hình local riêng để chọn tool.
 
 Bộ phát hiện chuỗi hiện có các luật dễ giải thích cho đăng nhập/tiến trình,
 quyền hạn/tiến trình, duy trì bám trụ, thay đổi nhật ký kiểm tra, cảnh báo mã
@@ -148,8 +222,8 @@ của agent bao gồm host, user, thời gian, điểm và các lý do đã chu�
 giải thích đúng hành vi lệch khỏi hồ sơ của từng user trên từng máy.
 
 AI chỉ nhận bằng chứng đã chuẩn hóa và nằm trong danh sách cho phép. AI được
-gọi trực tiếp bằng `ai.base_url` bên ngoài đã cấu hình; ứng dụng không yêu cầu
-hay âm thầm thay thế bằng cổng API localhost. Kết quả gồm mức độ nghiêm
+gọi qua `ai.base_url` đã cấu hình tới Ollama/LM Studio local hoặc trong mạng
+lab; code từ chối endpoint cloud. Kết quả gồm mức độ nghiêm
 trọng, độ tin cậy, bằng chứng, giả thuyết, tham chiếu MITRE ATT&CK tùy chọn,
 dữ liệu còn thiếu và khuyến nghị do con người xem xét. AI không thể thực thi
 lệnh, thay đổi chính sách tường lửa hay tự quyết định chặn địa chỉ.
@@ -173,9 +247,14 @@ cậy thay vì mười hai dịch vụ độc lập. Ánh xạ hiện tại:
 12. Đánh giá/báo cáo: `evaluation/metrics.py`
 
 `agent/tools.py` cung cấp danh mục cho phép và từ chối các công cụ chưa đăng
-ký; công cụ cần phê duyệt không thể chạy nếu chưa được phê duyệt rõ ràng.
-Danh mục đã sẵn sàng cho vòng gọi hàm theo từng nhà cung cấp, nhưng ứng dụng
-AI hiện chỉ tư vấn và không cho LLM thực thi hàm tùy ý.
+ký. Trong vòng ReAct, mô hình local chọn công cụ điều tra chỉ đọc, nhận kết
+quả quan sát rồi chọn bước tiếp theo hoặc kết luận. Công cụ có tác động như
+thực thi hành động vẫn cần phê duyệt rõ ràng; LLM không thể gọi lệnh tùy ý.
+
+Vòng ReAct chọn công cụ bằng mô hình local được bật mặc định. Đặt
+`GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK=1` để buộc chạy chế độ heuristic/RAG
+offline; khi đó báo cáo cần được hiểu là kết quả của fallback, không phải
+quyết định do LLM chọn tool.
 
 ## Dữ liệu đánh giá Atomic-EVTX
 
@@ -218,32 +297,23 @@ nhãn. Nhóm Red Team cần bàn giao sau: danh sách kỹ thuật đã chạy, 
 bắt đầu/kết thúc, host/user sử dụng, log thu được và kết quả Sigma trên cùng
 tập test.
 
-## Proxy Ubuntu cho lưu lượng ra ngoài
+## Proxy cho inference local qua mạng lab
 
-Kho mã có proxy danh sách cho phép độc lập cho các yêu cầu API. Proxy chỉ nhận
-`POST /v1/chat/completions`, từ chối trường dư thừa và IP chưa che thông tin,
-sau đó chuyển tiếp yêu cầu đã kiểm tra tới API nguồn. Trên Ubuntu:
+Proxy tùy chọn chuyển tiếp yêu cầu đã kiểm tra tới Ollama/LM Studio local hoặc
+trên mạng lab. Upstream công khai, bao gồm Gemini và OpenAI, bị từ chối:
 
 ```bash
 python -m pip install -e .
 GLOBALBAN_PROXY_BIND=0.0.0.0 \
 GLOBALBAN_PROXY_PORT=8080 \
-GLOBALBAN_PROXY_UPSTREAM=https://generativelanguage.googleapis.com/v1beta/openai \
+GLOBALBAN_PROXY_UPSTREAM=http://127.0.0.1:11434/v1 \
 globalban-proxy
 ```
 
-Giới hạn cổng bằng tường lửa Ubuntu và đặt URL cơ sở API phía máy khách là
-`http://192.168.52.131:8080/v1`. Địa chỉ bind mặc định là `127.0.0.1`; chỉ
-mở trong mạng LAN khi tường lửa cho phép các máy khách tin cậy. Mô hình mặc
-định trong ví dụ là `gemini-2.5-flash`. Chỉ đặt khóa trong môi trường Ubuntu,
-không đặt trong YAML hay mã nguồn:
-
-```bash
-export GLOBALBAN_AI_API_KEY='YOUR_NEW_GEMINI_KEY'
-```
-
-Proxy lọc nội dung JSON của API nhưng không phải HTTPS MITM trong suốt cho các
-ứng dụng tùy ý.
+Nếu Ollama chạy trên máy proxy, máy Windows có thể cấu hình
+`ai.base_url: http://<IP-mạng-lab>:8080/v1`. Giới hạn cổng bằng tường lửa và
+chỉ cho phép máy khách tin cậy; bind mặc định là `127.0.0.1`. Không cần khóa
+API cloud.
 
 ## Chạy kiểm thử
 
@@ -260,8 +330,20 @@ globalban-app
 ```
 
 Ứng dụng khởi chạy bộ giám sát hiện có ở chế độ mô phỏng, hiển thị các sự kiện
-quan trọng và giữ nguyên logic backend. Ứng dụng không cấp quyền quản trị cho
-AI hay thực thi hành động tường lửa từ giao diện.
+quan trọng và giữ nguyên logic backend. Tab Live Monitor có nút bắt đầu/dừng
+riêng; khi đóng ứng dụng, tiến trình monitor này cũng được dừng. Dashboard phân
+biệt rõ phát hiện, hành động `DRY-RUN`, hành động bị policy từ chối và hành
+động đã thực thi thật; bản ghi cũ không đủ trạng thái sẽ không bị tính là đã
+chặn. Nếu `GLOBALBAN_LIVE_ENFORCE` bật, giao diện yêu cầu xác nhận trước khi
+khởi động Live Monitor.
+
+Trong AI SOC Chat, ứng dụng dùng model và endpoint local đã chọn trong cấu hình,
+hiển thị rõ chế độ trả lời (local LLM hoặc offline fallback), các tool ReAct đã
+gọi và quan sát tương ứng; không hiển thị phần suy luận nội bộ của mô hình.
+Nếu Ollama được ứng dụng khởi động, trạng thái giao diện được cập nhật khi API
+sẵn sàng. Mỗi yêu cầu inference local có timeout 30 giây; khi model không trả
+lời được, giao diện phải ghi rõ đang dùng offline fallback, không giả là LLM đã
+chạy. AI không được cấp quyền thực thi hành động tường lửa từ giao diện chat.
 
 ## Cấu trúc dự án
 

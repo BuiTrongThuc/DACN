@@ -7,6 +7,15 @@ __pycache__/
 .coverage
 htmlcov/
 .env
+.env.*
+!.env.example
+.secrets/
+secrets/
+certs/
+*.key
+*.p12
+*.pfx
+*.token
 *.log
 *.jsonl.tmp
 globalban-audit.jsonl

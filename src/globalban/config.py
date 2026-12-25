@@ -5,6 +5,8 @@ from typing import Any
 
 import yaml
 
+from globalban.ai.client import is_local_ai_endpoint
+
 
 def load_dotenv(path: str | Path | None = None) -> None:
     """Load key-value pairs from .env into os.environ if not already set."""
@@ -306,10 +308,7 @@ def load_config(path: str | Path) -> AppConfig:
         raise ValueError("detection.baseline_warmup_events must be greater than zero")
     if not config.actions.firewall_command:
         raise ValueError("actions.firewall_command cannot be empty")
-    if any(
-        cloud in config.ai.base_url.lower()
-        for cloud in ("googleapis.com", "openai.com", "anthropic.com", "cohere.ai")
-    ):
+    if not is_local_ai_endpoint(config.ai.base_url):
         raise ValueError(
             "ai.base_url must be a local Ollama (http://localhost:11434/v1) or LM Studio (http://localhost:1234/v1) endpoint; cloud APIs are not allowed"
         )

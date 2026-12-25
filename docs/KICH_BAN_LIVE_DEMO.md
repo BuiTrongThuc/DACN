@@ -1,11 +1,11 @@
-# KỊCH BẢN DEMO TRỰC TIẾP (LIVE DEMO SCRIPT): RED TEAM TẤN CÔNG – BLUE TEAM PHÁT HIỆN, NGĂN CHẶN (`dry_run: false`) & ReAct AGENT GIẢI THÍCH TRÊN DASHBOARD
+# KỊCH BẢN LIVE DEMO: MONITOR PHÁT HIỆN, ReAct LOCAL ĐIỀU TRA, TRỢ LÝ SOC GIẢI THÍCH
 
-**Thời lượng trình bày dự kiến:** 7 – 10 phút  
+**Thời lượng trình bày dự kiến:** 5 – 7 phút cho phát hiện và giải thích; thêm 2 phút nếu demo rollback
 **Mục tiêu buổi Demo trước Hội đồng Bảo vệ:**
-1. Chứng minh khả năng **khử báo giả (False Positive Suppression)** cho tài khoản kỹ thuật viên (`user_dev`) mà luật Sigma tĩnh báo nhầm.
-2. Chứng minh khả năng **bắt tấn công Living-off-the-Land / Vùng xám & Đa giai đoạn (Kill-Chain)** mà Sigma hoặc UEBA đơn lẻ bỏ sót.
-3. Trình diễn **4-Mode ReAct Local AI Agent** (`qwen2.5:7b-instruct` chạy 100% nội bộ qua Ollama) tự chọn công cụ trong 12 công cụ allowlisted để giải thích bằng chứng theo tiếng Việt tự nhiên.
-4. Trình diễn **Phản ứng chủ động có phê duyệt (`dry_run: false`)** tạo rule chặn thật trên **Windows Defender Firewall** và thực hiện lệnh **Hoàn tác (`Rollback`)** khôi phục trạng thái ban đầu ngay trên giao diện `app.py`.
+1. Cho thấy **live monitor nhận sự kiện bất thường và phát cảnh báo**; phần phát hiện là trọng tâm demo.
+2. Trình diễn mô hình local (`qwen2.5:7b-instruct` qua Ollama/LM Studio) tự chọn tool điều tra theo vòng `Thought -> Action -> Observation` đến khi có đủ bằng chứng.
+3. Dùng trợ lý SOC để giải thích kết luận bằng sự kiện, hành vi UEBA và MITRE ATT&CK; giao diện chỉ hỗ trợ trình bày kết quả.
+4. Đối chiếu Sigma, UEBA và kết hợp trên cùng bộ case có nhãn. Demo phê duyệt firewall/rollback là phần mở rộng tùy chọn, không thay thế trọng tâm phát hiện.
 
 ---
 
@@ -15,10 +15,11 @@ Mở 2 cửa sổ PowerShell (khuyến nghị chạy với quyền **Administrat
 
 ### Cửa sổ 1 (Blue Team — Khởi chạy GlobalBan Desktop Dashboard & Local AI)
 ```powershell
-cd C:\Users\Admin\Desktop\DACN
+cd C:\DACN
 .\.venv\Scripts\Activate.ps1
 
-# 1. Kiểm tra nhanh kết nối Ollama Local (không gửi dữ liệu ra Cloud)
+# ReAct tool selection được bật mặc định; .env có thể đặt GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK=1
+# nếu cần chạy offline heuristic/RAG khi không có inference server.
 ollama list
 
 # 2. Mở giao diện điều khiển trung tâm GlobalBan Desktop Dashboard
@@ -27,7 +28,7 @@ python -m globalban.app
 
 ### Cửa sổ 2 (Red Team & Benchmark — Thực thi kịch bản tấn công và kiểm chứng Firewall)
 ```powershell
-cd C:\Users\Admin\Desktop\DACN
+cd C:\DACN
 .\.venv\Scripts\Activate.ps1
 ```
 
@@ -63,17 +64,16 @@ sequenceDiagram
 
 ---
 
-### PHÂN CẢNH 1 (2 phút): Đối Chứng 3 Phương Pháp — Khử Báo Giả Cho Dev & Bắt Sống Tấn Công Vùng Xám
+### PHÂN CẢNH 1 (2 phút): Đối Chứng Sigma, UEBA và Kết Hợp Trên Cùng Bộ Case
 
 - **Thao tác của Người trình bày (Cửa sổ 2):**
   ```powershell
   python run_evaluation_pipeline.py
   ```
 - **Điểm nhấn thuyết minh trước Hội đồng:**
-  1. Chỉ vào bảng kết quả đối chứng vừa xuất ra trên màn hình:
-     - **Luật Sigma tĩnh:** Báo nhầm 2 ca (`FP = 2`, `FPR = 66.67%`) khi lập trình viên `user_dev` chạy `Get-Process`, `whoami`, `ipconfig`, đồng thời bỏ sót 3 ca tấn công Living-off-the-Land (`FN = 3`, `F1 = 0.6667`).
-     - **Mô hình UEBA đơn lẻ:** Không báo nhầm (`FP = 0`), nhưng bỏ sót 2 ca tấn công sự kiện đơn lẻ diễn ra ngay trong giờ làm việc trên tài khoản `user_dev` (`EventID 1102` xóa nhật ký và `rundll32 comsvcs.dll MiniDump` LSASS, `F1 = 0.8571`).
-     - **Phương pháp Kết hợp (Sigma + UEBA + 4-Mode ReAct):** Đạt `TP = 8/8, FP = 0/3, F1 = 1.0000` trên bộ 11 kịch bản chuẩn hóa với tốc độ suy luận trung bình chỉ `0.434 ms/ca`.
+  1. Đọc TP, FP, F1 và thời gian xử lý trực tiếp từ báo cáo vừa sinh, cùng một bộ 11 case tổng hợp có nhãn cho cả ba phương pháp.
+  2. Nêu rõ benchmark dùng ReAct fallback xác định để kết quả lặp lại được; thời gian benchmark không bao gồm inference LLM hoặc thời gian thu sự kiện live.
+  3. Chỉ ra trong bảng case-by-case một ca UEBA bắt được mà Sigma bỏ sót và một ca Sigma bắt được mà UEBA bỏ sót.
 
 ---
 
@@ -110,7 +110,9 @@ sequenceDiagram
 
 ---
 
-### PHÂN CẢNH 4 (2 phút): Kiểm Thử Phê Duyệt Chặn Firewall Thật (`dry_run: false`) & Hoàn Tác (`Rollback`)
+### PHÂN CẢNH MỞ RỘNG (2 phút, tùy chọn): Phê Duyệt Và Hoàn Tác Firewall
+
+Phần này chỉ thực hiện trên máy lab/VM được ủy quyền, sau khi hoàn tất demo phát hiện và giải thích. Không cần bật firewall thật để chứng minh kết quả Sigma/UEBA/ReAct.
 
 - **Thao tác của Blue Team (trên giao diện `app.py`):**
   1. Chuyển sang tab **`≡ 03 Nhật ký kiểm tra`** (Audit Log).

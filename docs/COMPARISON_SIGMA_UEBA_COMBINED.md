@@ -2,6 +2,8 @@
 
 Đánh giá độc lập trên cùng một tập dữ liệu **Windows Event Log (Security, PowerShell, Sysmon EVTX)** gồm hồ sơ 5 ngày làm việc bình thường của từng cặp `(Host, User)` (`user_vanphong`, `user_dev`) và các kịch bản tấn công theo **MITRE ATT&CK / Atomic Red Team**.
 
+> **Phạm vi số liệu:** Đây là bộ 11 kịch bản tổng hợp có nhãn, dùng để so sánh chức năng trên cùng dữ liệu; không phải kết quả đo production. ReAct trong benchmark chạy fallback xác định, không gọi LLM. Thời gian kết hợp vì vậy không bao gồm inference Ollama/LM Studio hay độ trễ trợ lý SOC live.
+
 ## 1. Bảng So Sánh Định Lượng 3 Phương Pháp (Sigma Tĩnh vs. UEBA vs. Kết Hợp UEBA + ReAct + Sigma Động)
 
 | Chỉ số đánh giá | 1. Luật Sigma Tĩnh (Static Baseline) | 2. Mô hình UEBA (User, Host) | 3. Kết hợp (UEBA + ReAct + Sigma Động Tự Tiến Hóa) | Nhận xét chuyên môn |
