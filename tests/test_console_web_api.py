@@ -1,0 +1,231 @@
+"""Tests for GlobalBanConsoleService and the FastAPI web console backend."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+from globalban.audit.logger import AuditLogger
+from globalban.console.service import GlobalBanConsoleService
+from globalban.web.api import create_web_app
+
+
+def _make_service(tmp_path: Path) -> GlobalBanConsoleService:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "config.yaml").write_text(
+        "ai:\n"
+        "  enabled: true\n"
+        "  provider: ollama\n"
+        "  base_url: http://localhost:11434/v1\n"
+        "  model: qwen2.5:7b-instruct\n"
+        "audit:\n"
+        "  path: globalban-audit.jsonl\n",
+        encoding="utf-8",
+    )
+    return GlobalBanConsoleService(root_dir=tmp_path)
+
+
+def test_health_and_token_auth_enforcement(tmp_path: Path) -> None:
+    service = _make_service(tmp_path)
+    try:
+        app = create_web_app(service, auth_token="secret-session-token")
+        client = TestClient(app)
+
+        # Health endpoint is accessible without token
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+
+        # Protected endpoints reject missing or wrong token
+        assert client.get("/api/overview").status_code == 401
+        assert client.get("/api/overview", headers={"X-GlobalBan-Token": "wrong"}).status_code == 401
+        assert client.get("/").status_code == 401
+
+        # Valid header token succeeds
+        resp = client.get("/api/overview", headers={"X-GlobalBan-Token": "secret-session-token"})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "monitor" in data
+        assert "kpis" in data
+        assert "pipeline" in data
+        assert len(data["pipeline"]) == 6
+
+        # Valid ?token= on GET / injects meta tag and sets HttpOnly cookie
+        index_resp = client.get("/?token=secret-session-token")
+        assert index_resp.status_code == 200
+        assert '<meta name="gb-token" content="secret-session-token">' in index_resp.text
+        assert index_resp.cookies.get("gb_token") == "secret-session-token"
+    finally:
+        service.shutdown()
+
+
+def test_live_alerts_null_safe_location_formatting(tmp_path: Path) -> None:
+    alerts_file = tmp_path / "globalban-live-alerts.jsonl"
+    alerts_file.write_text(
+        json.dumps(
+            {
+                "kind": "alert",
+                "timestamp": "2026-12-25T10:00:00Z",
+                "severity": "CRITICAL",
+                "score": 95,
+                "host": "Sader",
+                "username": "",
+                "event_ids": [4104],
+                "reasons": ["Encoded PowerShell"],
+                "prevention_actions": [
+                    {
+                        "action_type": "block_ip",
+                        "target": "203.0.113.8",
+                        "status": "prevented_dry_run",
+                    }
+                ],
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    service = _make_service(tmp_path)
+    try:
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+        resp = client.get("/api/live/alerts", headers={"X-GlobalBan-Token": "tok"})
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["kpis"]["last_location"] == "Sader"
+        assert "()" not in payload["kpis"]["last_location"]
+        assert payload["items"][0]["location_display"] == "Sader"
+        assert payload["items"][0]["was_executed"] is False
+    finally:
+        service.shutdown()
+
+
+def test_prevention_and_audit_verify_endpoints(tmp_path: Path) -> None:
+    audit_path = tmp_path / "globalban-audit.jsonl"
+    logger = AuditLogger(audit_path)
+    logger.record(
+        "autonomous_prevention_executed",
+        action_type="block_ip",
+        target="198.51.100.42",
+        host="WIN-HOST",
+        username="admin",
+        event_id=4625,
+        score=92,
+        status="prevented_dry_run",
+        command=["netsh", "advfirewall", "firewall", "add", "rule"],
+        reason="Brute force detected",
+        result="Dry-run rule simulated",
+        mitre_attack=["T1110"],
+    )
+
+    service = _make_service(tmp_path)
+    try:
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+
+        prev_resp = client.get("/api/prevention", headers={"X-GlobalBan-Token": "tok"})
+        assert prev_resp.status_code == 200
+        prev_data = prev_resp.json()
+        assert "mechanisms" in prev_data
+        assert len(prev_data["items"]) >= 1
+        assert prev_data["items"][0]["target"] == "198.51.100.42"
+
+        verify_resp = client.post("/api/audit/verify", headers={"X-GlobalBan-Token": "tok"})
+        assert verify_resp.status_code == 200
+        verify_data = verify_resp.json()
+        assert verify_data["ok"] is True
+        assert verify_data["count"] == 1
+    finally:
+        service.shutdown()
+
+
+def test_config_ai_rejects_cloud_endpoints(tmp_path: Path) -> None:
+    service = _make_service(tmp_path)
+    try:
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+
+        bad = client.post(
+            "/api/config/ai",
+            headers={"X-GlobalBan-Token": "tok"},
+            json={
+                "enabled": True,
+                "model": "gpt-4o",
+                "base_url": "https://api.openai.com/v1",
+            },
+        )
+        assert bad.status_code == 400
+
+        good = client.post(
+            "/api/config/ai",
+            headers={"X-GlobalBan-Token": "tok"},
+            json={
+                "enabled": True,
+                "model": "qwen2.5:3b",
+                "base_url": "http://127.0.0.1:11434/v1",
+            },
+        )
+        assert good.status_code == 200
+        assert good.json()["ai"]["model"] == "qwen2.5:3b"
+    finally:
+        service.shutdown()
+
+
+def test_copilot_ask_hides_internal_thought_and_final_answer(tmp_path: Path) -> None:
+    class StubAgent:
+        history = ["u1", "a1"]
+
+        def ask(self, question: str) -> SimpleNamespace:
+            return SimpleNamespace(
+                answer="• Mức độ: HIGH\n• Giải thích: PowerShell encoded command",
+                react_trace=(
+                    {
+                        "step": 1,
+                        "thought": "Secret internal reasoning that must stay hidden",
+                        "action": "security_event_collector",
+                        "action_input": {"event_id": 4104},
+                        "observation": "Found 1 encoded script event",
+                    },
+                    {
+                        "step": 2,
+                        "thought": "Another internal thought",
+                        "action": "FINAL_ANSWER",
+                        "observation": "Done",
+                    },
+                ),
+                mitre_techniques=("T1059.001",),
+                follow_up_suggestions=("Kiểm tra firewall",),
+                intent="investigate",
+                mode="react",
+                model_used="qwen2.5:7b-instruct",
+                complexity="medium",
+                evidence_count=1,
+                specialization="soc",
+            )
+
+    service = _make_service(tmp_path)
+    service._nl_agent = StubAgent()  # type: ignore[attr-defined]
+    try:
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+
+        resp = client.post(
+            "/api/copilot/ask",
+            headers={"X-GlobalBan-Token": "tok"},
+            json={"question": "Phân tích sự cố PowerShell"},
+        )
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["ok"] is True
+        assert "security_event_collector" in data["react_trace_text"]
+        assert "Secret internal reasoning" not in data["react_trace_text"]
+        assert "FINAL_ANSWER" not in data["react_trace_text"]
+        assert len(data["react_steps"]) == 1
+        assert data["react_steps"][0]["action"] == "security_event_collector"
+        assert "thought" not in data["react_steps"][0]
+    finally:
+        service.shutdown()

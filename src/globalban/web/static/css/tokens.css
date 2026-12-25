@@ -1,0 +1,130 @@
+:root {
+  color-scheme: dark;
+
+  /* Layered Dark Slate Surfaces */
+  --gb-bg-canvas: #090D14;
+  --gb-bg-sidebar: #0D131D;
+  --gb-bg-surface: #111824;
+  --gb-bg-elevated: #172030;
+  --gb-bg-input: #0B1018;
+  --gb-bg-hover: #151F2E;
+
+  /* Borders */
+  --gb-border-subtle: #1E293B;
+  --gb-border-strong: #334155;
+
+  /* Text */
+  --gb-text-primary: #F1F5F9;
+  --gb-text-secondary: #94A3B8;
+  --gb-text-muted: #64748B;
+
+  /* Semantic Accents */
+  --gb-cyan: #38BDF8;
+  --gb-cyan-bg: #0D2538;
+  --gb-cyan-border: #1D4D73;
+
+  --gb-critical: #F43F5E;
+  --gb-critical-bg: #2A1219;
+  --gb-critical-border: #6E1B2B;
+
+  --gb-high: #F97316;
+  --gb-high-bg: #2A180D;
+  --gb-high-border: #6E3614;
+
+  --gb-warn: #F59E0B;
+  --gb-warn-bg: #291E0B;
+  --gb-warn-border: #664912;
+
+  --gb-live: #10B981;
+  --gb-live-bg: #0D261F;
+  --gb-live-border: #185745;
+
+  --gb-dryrun: #A855F7;
+  --gb-dryrun-bg: #1E132B;
+  --gb-dryrun-border: #4D2A73;
+
+  /* Typography */
+  --gb-font-ui: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --gb-font-mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
+
+  /* Spacing & Radii (8px grid) */
+  --gb-radius-sm: 6px;
+  --gb-radius-md: 8px;
+  --gb-radius-lg: 10px;
+  --gb-radius-pill: 999px;
+
+  --gb-sidebar-width: 248px;
+  --gb-sidebar-collapsed: 64px;
+  --gb-cmdbar-height: 44px;
+
+  --gb-shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.55);
+  --gb-shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.65);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+  background: var(--gb-bg-canvas);
+  color: var(--gb-text-primary);
+  font-family: var(--gb-font-ui);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--gb-cyan);
+  outline-offset: 2px;
+}
+
+.is-hidden {
+  display: none !important;
+}
+
+.mono {
+  font-family: var(--gb-font-mono);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom Dark Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--gb-bg-canvas);
+}
+
+::-webkit-scrollbar-thumb {
+  background: #243247;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #364B69;
+}

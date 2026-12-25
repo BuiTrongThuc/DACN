@@ -166,6 +166,7 @@ class GlobalBanApp:
         self._chat_last_qa: dict[str, str] = {}
         self._nl_agent: object | None = None
         self._pages: dict[str, tk.Frame] = {}
+        self._nav_widgets: dict[str, tuple[tk.Frame, tk.Frame, tk.Frame, tk.Widget]] = {}
         self._monitor_page: tk.Frame | None = None
         self._proxy_bind = tk.StringVar(value="127.0.0.1")
         self._proxy_port = tk.StringVar(value="8080")
@@ -210,7 +211,28 @@ class GlobalBanApp:
         self._win32_wndproc_cb: object | None = None
         self._root.after(100, self._install_win32_keymenu_blocker)
         self._root.protocol("WM_DELETE_WINDOW", self._close)
+        self._root.after(50, self._apply_win32_dark_titlebar)
         self._root.after(200, self._drain_output)
+
+    def _apply_win32_dark_titlebar(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            import pywinstyles  # type: ignore[import-not-found]
+            pywinstyles.apply_style(self._root, "dark")
+            return
+        except Exception:
+            pass
+        try:
+            import ctypes
+            self._root.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self._root.winfo_id()) or self._root.winfo_id()
+            value = ctypes.c_int(1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, 20, ctypes.byref(value), ctypes.sizeof(value)
+            )
+        except Exception:
+            pass
 
     def _install_win32_keymenu_blocker(self) -> None:
         """Chặn trực tiếp thông điệp Win32 WM_SYSCOMMAND (SC_KEYMENU) mở System Menu khi gõ Space/Alt."""
@@ -485,11 +507,11 @@ class GlobalBanApp:
             "log_ai_processed": "AI agent processed Windows risk:",
             "log_policy_handled": "Policy handled candidate: rejected before firewall action",
             "ai_management": "LOCAL AI AGENT",
-            "ai_enabled": "Enable AI advisory",
+            "ai_enabled": "Enable Autonomous AI Agent (Auto-Prevent)",
             "ai_model": "Model",
             "ai_endpoint": "AI endpoint",
             "save": "Save configuration",
-            "ai_advisory_only": "AI provides advice only and cannot execute actions",
+            "ai_advisory_only": "AI SOC Agent operates locally: autonomously detects and prevents anomalous behavior",
             "ai_saved": "AI configuration saved",
             "ai_invalid": "Invalid AI endpoint",
             "ai_on": "AI: AUTO-PREVENT",
@@ -666,7 +688,7 @@ class GlobalBanApp:
         tk.Label(brand_text, textvariable=self._text("security_console"), fg=palette["muted"], bg=palette["sidebar"], font=("Segoe UI", 7, "bold")).pack(anchor="w", pady=(2, 0))
         tk.Label(sidebar, textvariable=self._text("console"), fg=palette["muted"], bg=palette["sidebar"], font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(0, 18))
         tk.Label(sidebar, text="WORKSPACE", fg="#536579", bg=palette["sidebar"], font=("Consolas", 7, "bold")).pack(anchor="w", pady=(0, 7))
-        self._nav_item(sidebar, "01", "monitor_nav", active=True, command=self._show_monitor_page)
+        self._nav_item(sidebar, "01", "monitor_nav", nav_key="monitor", active=True, command=self._show_monitor_page)
         # Tab LIVE RED TEAM — nổi bật màu đỏ
         live_btn_frame = tk.Frame(sidebar, bg=palette["sidebar"], pady=3)
         live_btn_frame.pack(fill="x")
@@ -722,9 +744,9 @@ class GlobalBanApp:
         )
         self._prevention_tab_btn.pack(fill="x")
         tk.Label(sidebar, text="DỮ LIỆU & KIỂM SOÁT", fg="#536579", bg=palette["sidebar"], font=("Consolas", 7, "bold")).pack(anchor="w", pady=(18, 7))
-        self._nav_item(sidebar, "02", "telemetry", command=self._open_telemetry_panel)
-        self._nav_item(sidebar, "03", "audit", command=self._open_audit_panel)
-        self._nav_item(sidebar, "04", "proxy", command=self._open_proxy_panel)
+        self._nav_item(sidebar, "02", "telemetry", nav_key="telemetry", command=self._open_telemetry_panel)
+        self._nav_item(sidebar, "03", "audit", nav_key="audit", command=self._open_audit_panel)
+        self._nav_item(sidebar, "04", "proxy", nav_key="proxy", command=self._open_proxy_panel)
         spacer = tk.Frame(sidebar, bg=palette["sidebar"])
         spacer.pack(fill="both", expand=True)
         status_box = tk.Frame(sidebar, bg="#10251f", padx=8, pady=10, highlightthickness=1, highlightbackground="#1d493a")
@@ -746,7 +768,7 @@ class GlobalBanApp:
         tk.Label(heading, textvariable=self._text("subtitle"), fg=palette["muted"], bg=palette["bg"], font=("Segoe UI", 10)).pack(anchor="w", pady=(2, 0))
         header_right = tk.Frame(header, bg=palette["bg"])
         header_right.pack(side="right", anchor="n")
-        tk.Label(header_right, textvariable=self._status, fg=palette["cyan"], bg="#17333a", padx=14, pady=7, font=("Segoe UI", 9, "bold")).pack(side="left")
+        tk.Label(header_right, textvariable=self._status, fg=palette["cyan"], bg="#17333a", padx=10, pady=6, font=("Segoe UI", 9, "bold")).pack(side="left")
         self._language_display = tk.StringVar(
             value=self._LANG_LABELS.get(self._language.get(), "🌐 Tiếng Việt (VI)")
         )
@@ -755,11 +777,11 @@ class GlobalBanApp:
             textvariable=self._language_display,
             values=tuple(self._LANG_LABELS.values()),
             state="readonly",
-            width=16,
+            width=15,
             font=("Segoe UI", 9, "bold"),
             style="GlobalBan.TCombobox",
         )
-        language.pack(side="left", padx=(8, 0))
+        language.pack(side="left", padx=(6, 0))
         language.bind("<<ComboboxSelected>>", self._change_language)
 
         self._start_btn_var = tk.StringVar(value=self._translate("start"))
@@ -770,11 +792,11 @@ class GlobalBanApp:
             bg=palette["green"],
             fg="white",
             relief="flat",
-            padx=14,
+            padx=10,
             pady=6,
             font=("Segoe UI", 9, "bold"),
         )
-        self._start_button.pack(side="left", padx=(8, 0))
+        self._start_button.pack(side="left", padx=(6, 0))
         self._bind_hover(self._start_button, palette["green"], "#58e7a0")
         self._stop_button = tk.Button(
             header_right,
@@ -784,7 +806,7 @@ class GlobalBanApp:
             bg=palette["red"],
             fg="white",
             relief="flat",
-            padx=14,
+            padx=10,
             pady=6,
             font=("Segoe UI", 9, "bold"),
         )
@@ -1005,6 +1027,7 @@ class GlobalBanApp:
         number: str,
         key: str,
         *,
+        nav_key: str | None = None,
         active: bool = False,
         command=None,
     ) -> None:
@@ -1024,8 +1047,10 @@ class GlobalBanApp:
         content = tk.Frame(item, bg=background, padx=10, pady=10)
         content.pack(side="left", fill="x", expand=True)
         icon = {"monitor": "◉", "monitor_nav": "◉", "telemetry": "▦", "audit": "≡", "proxy": "↗"}.get(key, "•")
-        tk.Label(content, text=icon, fg=color, bg=background, font=("Segoe UI", 11, "bold")).pack(side="left")
-        tk.Label(content, text=number, fg=color, bg=background, font=("Consolas", 8, "bold")).pack(side="left", padx=(10, 0))
+        icon_lbl = tk.Label(content, text=icon, fg=color, bg=background, font=("Segoe UI", 11, "bold"))
+        icon_lbl.pack(side="left")
+        num_lbl = tk.Label(content, text=number, fg=color, bg=background, font=("Consolas", 8, "bold"))
+        num_lbl.pack(side="left", padx=(10, 0))
         if command is not None:
             button = tk.Button(
                 content,
@@ -1043,8 +1068,40 @@ class GlobalBanApp:
             )
             button.pack(side="left", fill="x", expand=True)
             self._bind_hover(button, background, "#203f4a")
+            if nav_key:
+                self._nav_widgets[nav_key] = (item, accent, content, button)
         else:
-            tk.Label(content, textvariable=self._text(key), fg=self._palette["text"], bg=background, font=("Segoe UI", 9, "bold")).pack(side="left", padx=(9, 0))
+            lbl = tk.Label(content, textvariable=self._text(key), fg=self._palette["text"], bg=background, font=("Segoe UI", 9, "bold"))
+            lbl.pack(side="left", padx=(9, 0))
+
+    def _set_active_nav(self, active_key: str) -> None:
+        p = self._palette
+        for key, (item, accent, content, btn) in self._nav_widgets.items():
+            is_active = key == active_key
+            bg = "#17323b" if is_active else p["sidebar"]
+            item.configure(
+                bg=bg,
+                highlightthickness=1 if is_active else 0,
+                highlightbackground="#245766" if is_active else p["sidebar"],
+            )
+            accent.configure(bg=p["cyan"] if is_active else bg)
+            content.configure(bg=bg)
+            for child in content.winfo_children():
+                child.configure(bg=bg)
+            if isinstance(btn, tk.Button):
+                self._bind_hover(btn, bg, "#203f4a")
+        special = (
+            ("live", getattr(self, "_live_tab_btn", None), "#2a1010", "#1a0d0d"),
+            ("chat", getattr(self, "_chat_tab_btn", None), "#153144", "#0d1e2a"),
+            ("prevention", getattr(self, "_prevention_tab_btn", None), "#153a2a", "#0d2219"),
+        )
+        for key, btn, active_bg, normal_bg in special:
+            if btn is not None and btn.winfo_exists():
+                is_active = key == active_key
+                btn.configure(
+                    bg=active_bg if is_active else normal_bg,
+                    highlightthickness=1 if is_active else 0,
+                )
 
     def _bind_hover(self, widget: tk.Button, normal: str, hover: str) -> None:
         widget.bind("<Enter>", lambda _event: widget.configure(bg=hover))
@@ -1068,6 +1125,7 @@ class GlobalBanApp:
             if current.winfo_exists():
                 current.pack_forget()
         page.pack(side="left", fill="both", expand=True)
+        self._set_active_nav(key)
         return page
 
     def _show_monitor_page(self) -> None:
@@ -2193,7 +2251,7 @@ class GlobalBanApp:
         header.pack(fill="x")
         title_block = tk.Frame(header, bg=palette["bg"])
         title_block.pack(side="left")
-        tk.Label(title_block, text="UBUNTU PROXY NODE / CONTROL CENTER", fg=palette["cyan"], bg=palette["bg"], font=("Consolas", 8, "bold")).pack(anchor="w")
+        tk.Label(title_block, text="LOCAL PRIVACY EGRESS RELAY / CONTROL CENTER", fg=palette["cyan"], bg=palette["bg"], font=("Consolas", 8, "bold")).pack(anchor="w")
         tk.Label(title_block, text="Egress Proxy", fg=palette["text"], bg=palette["bg"], font=("Bahnschrift", 26, "bold")).pack(anchor="w", pady=(4, 0))
         tk.Label(title_block, text="Kiểm soát luồng AI outbound qua privacy allowlist", fg=palette["muted"], bg=palette["bg"], font=("Segoe UI", 9)).pack(anchor="w", pady=(3, 0))
         tk.Label(
@@ -2210,13 +2268,13 @@ class GlobalBanApp:
         node.pack(fill="x", padx=24, pady=(0, 14))
         node_left = tk.Frame(node, bg=palette["panel"])
         node_left.pack(side="left")
-        tk.Label(node_left, text="PROXY SERVER", fg=palette["muted"], bg=palette["panel"], font=("Consolas", 7, "bold")).pack(anchor="w")
-        tk.Label(node_left, text="ubuntu@192.168.52.131", fg=palette["text"], bg=palette["panel"], font=("Consolas", 10, "bold")).pack(anchor="w", pady=(4, 0))
-        tk.Label(node_left, text="Ubuntu 22.04.5 LTS  ·  DataSource DataSourceNone", fg=palette["muted"], bg=palette["panel"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+        tk.Label(node_left, text="PROXY NODE", fg=palette["muted"], bg=palette["panel"], font=("Consolas", 7, "bold")).pack(anchor="w")
+        tk.Label(node_left, text=f"{socket.gethostname()} · {self._proxy_bind.get()}:{self._proxy_port.get()}", fg=palette["text"], bg=palette["panel"], font=("Consolas", 10, "bold")).pack(anchor="w", pady=(4, 0))
+        tk.Label(node_left, text="Local Privacy Egress Relay  ·  Allowlist & PII Masking Active", fg=palette["muted"], bg=palette["panel"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
         node_status = tk.Frame(node, bg=palette["panel"])
         node_status.pack(side="right", anchor="center")
-        tk.Label(node_status, text="SSH", fg=palette["muted"], bg=palette["panel"], font=("Consolas", 8, "bold")).pack(side="left", padx=(0, 8))
-        tk.Label(node_status, text="CHƯA KẾT NỐI", fg=palette["amber"], bg="#2b2414", padx=10, pady=5, font=("Segoe UI", 8, "bold")).pack(side="left")
+        tk.Label(node_status, text="MODE", fg=palette["muted"], bg=palette["panel"], font=("Consolas", 8, "bold")).pack(side="left", padx=(0, 8))
+        tk.Label(node_status, text="LOCAL RELAY", fg=palette["cyan"], bg="#132533", padx=10, pady=5, font=("Segoe UI", 8, "bold")).pack(side="left")
 
         signal_row = tk.Frame(window, bg=palette["bg"], padx=24)
         signal_row.pack(fill="x", pady=(0, 16))
@@ -2669,8 +2727,8 @@ class GlobalBanApp:
                         prevention_text, was_executed = _prevention_status(rec)
                         if was_executed:
                             prevented_count += 1
-                        host_val = rec.get("host", "-")
-                        user_val = rec.get("username", "-")
+                        host_val = str(rec.get("host") or "").strip() or "-"
+                        user_val = str(rec.get("username") or "").strip() or "-"
                         eids_val = str(rec.get("event_ids", []))
                         mitre_list = rec.get("mitre_attack") or []
                         reasons_list = list(rec.get("reasons", []))
@@ -2679,7 +2737,11 @@ class GlobalBanApp:
                             badge = format_mitre_badge(mitre_list)
                             if badge:
                                 reasons_list.insert(0, badge)
-                        last_event_id = f"{host_val} ({user_val})"
+                        last_event_id = (
+                            f"{host_val} ({user_val})"
+                            if user_val not in {"", "-", "unknown", "none", "null"}
+                            else host_val
+                        )
                         rows_alert.append((
                             ts, severity, str(score),
                             host_val, user_val,
@@ -2921,62 +2983,9 @@ class GlobalBanApp:
             font=("Segoe UI", 9),
         ).pack(anchor="w", pady=(3, 0))
 
-        # Khung hội thoại
-        body = tk.Frame(
-            window,
-            bg=palette["panel"],
-            padx=16,
-            pady=14,
-            highlightthickness=1,
-            highlightbackground=palette["line"],
-        )
-        body.pack(fill="both", expand=True)
-
-        self._chat_log = tk.Text(
-            body,
-            bg="#080b10",
-            fg=palette["text"],
-            insertbackground=palette["text"],
-            relief="flat",
-            wrap="word",
-            state="disabled",
-            font=("Segoe UI", 10),
-            padx=12,
-            pady=10,
-        )
-        scrollbar = ttk.Scrollbar(body, orient="vertical", command=self._chat_log.yview)
-        self._chat_log.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y")
-        self._chat_log.pack(fill="both", expand=True)
-
-        self._chat_log.tag_configure("user", foreground=palette["amber"], font=("Segoe UI", 10, "bold"), spacing1=6, spacing3=2)
-        self._chat_log.tag_configure("agent_header", foreground=palette["cyan"], font=("Consolas", 9, "bold"), spacing1=8, spacing3=4)
-        self._chat_log.tag_configure("agent_body", foreground="#dbe7f0", font=("Segoe UI", 10), spacing1=2, spacing2=3, spacing3=2)
-        self._chat_log.tag_configure("section_label", foreground=palette["cyan"], font=("Segoe UI", 10, "bold"), spacing1=6, spacing3=2)
-        self._chat_log.tag_configure("severity_critical", foreground=palette["red"], font=("Segoe UI", 10, "bold"))
-        self._chat_log.tag_configure("severity_warn", foreground=palette["amber"], font=("Segoe UI", 10, "bold"))
-        self._chat_log.tag_configure("sub_bullet", foreground="#9ecbff", font=("Consolas", 9), spacing1=2, spacing2=2)
-        self._chat_log.tag_configure("meta", foreground=palette["green"], font=("Consolas", 8))
-
-        # Thanh công cụ thông minh: Nút gợi ý câu hỏi tiếp theo + Phản hồi 👍/👎
-        smart_bar = tk.Frame(window, bg=palette["bg"])
-        smart_bar.pack(fill="x", pady=(10, 0))
-        self._chat_suggestions_frame = tk.Frame(smart_bar, bg=palette["bg"])
-        self._chat_suggestions_frame.pack(side="left", fill="x", expand=True)
-        self._chat_feedback_frame = tk.Frame(smart_bar, bg=palette["bg"])
-        self._chat_feedback_frame.pack(side="right")
-
-        self._render_follow_up_suggestions(
-            (
-                "Hôm nay có hành vi gì bất thường không?",
-                "Trạng thái hồ sơ UEBA Baseline hiện tại thế nào?",
-                "Phân tích kỹ thuật MITRE T1059.001 PowerShell",
-            )
-        )
-
-        # Thanh nhập câu hỏi
-        input_bar = tk.Frame(window, bg=palette["panel"], padx=14, pady=12, highlightthickness=1, highlightbackground=palette["line"])
-        input_bar.pack(fill="x", pady=(10, 0))
+        # Thanh nhập câu hỏi & thanh công cụ thông minh: pack(side="bottom") TRƯỚC body để không bao giờ bị đẩy ra khỏi màn hình
+        input_bar = tk.Frame(window, bg=palette["panel"], padx=14, pady=10, highlightthickness=1, highlightbackground=palette["line"])
+        input_bar.pack(side="bottom", fill="x", pady=(8, 0))
         entry = tk.Entry(
             input_bar,
             textvariable=self._chat_input,
@@ -3013,6 +3022,59 @@ class GlobalBanApp:
             pady=7,
             font=("Segoe UI", 9),
         ).pack(side="left", padx=(8, 0))
+
+        smart_bar = tk.Frame(window, bg=palette["bg"])
+        smart_bar.pack(side="bottom", fill="x", pady=(8, 0))
+        self._chat_suggestions_frame = tk.Frame(smart_bar, bg=palette["bg"])
+        self._chat_suggestions_frame.pack(side="left", fill="x", expand=True)
+        self._chat_feedback_frame = tk.Frame(smart_bar, bg=palette["bg"])
+        self._chat_feedback_frame.pack(side="right")
+
+        self._render_follow_up_suggestions(
+            (
+                "Hôm nay có hành vi gì bất thường không?",
+                "Trạng thái hồ sơ UEBA Baseline hiện tại thế nào?",
+                "Phân tích kỹ thuật MITRE T1059.001 PowerShell",
+            )
+        )
+
+        # Khung hội thoại (pack sau cùng để lấp đầy phần còn lại)
+        body = tk.Frame(
+            window,
+            bg=palette["panel"],
+            padx=16,
+            pady=14,
+            highlightthickness=1,
+            highlightbackground=palette["line"],
+        )
+        body.pack(fill="both", expand=True)
+
+        self._chat_log = tk.Text(
+            body,
+            bg="#080b10",
+            fg=palette["text"],
+            insertbackground=palette["text"],
+            relief="flat",
+            wrap="word",
+            state="disabled",
+            font=("Segoe UI", 10),
+            padx=12,
+            pady=10,
+        )
+        scrollbar = ttk.Scrollbar(body, orient="vertical", command=self._chat_log.yview)
+        self._chat_log.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self._chat_log.pack(fill="both", expand=True)
+
+        self._chat_log.tag_configure("user", foreground=palette["amber"], font=("Segoe UI", 10, "bold"), spacing1=6, spacing3=2)
+        self._chat_log.tag_configure("agent_header", foreground=palette["cyan"], font=("Consolas", 9, "bold"), spacing1=8, spacing3=4)
+        self._chat_log.tag_configure("agent_body", foreground="#dbe7f0", font=("Segoe UI", 10), spacing1=2, spacing2=3, spacing3=2)
+        self._chat_log.tag_configure("section_label", foreground=palette["cyan"], font=("Segoe UI", 10, "bold"), spacing1=6, spacing3=2)
+        self._chat_log.tag_configure("severity_critical", foreground=palette["red"], font=("Segoe UI", 10, "bold"))
+        self._chat_log.tag_configure("severity_warn", foreground=palette["amber"], font=("Segoe UI", 10, "bold"))
+        self._chat_log.tag_configure("sub_bullet", foreground="#9ecbff", font=("Consolas", 9), spacing1=2, spacing2=2)
+        self._chat_log.tag_configure("meta", foreground=palette["green"], font=("Consolas", 8))
+
         self._root.after(50, entry.focus_set)
 
     def _render_follow_up_suggestions(self, suggestions: tuple[str, ...]) -> None:
@@ -3031,21 +3093,22 @@ class GlobalBanApp:
             font=("Segoe UI", 8, "bold"),
         ).pack(side="left", padx=(0, 6))
         for q in suggestions[:3]:
+            label = q if len(q) <= 34 else q[:33] + "…"
             btn = tk.Button(
                 self._chat_suggestions_frame,
-                text=q,
+                text=label,
                 command=lambda prompt=q: self._ask_suggested_question(prompt),
                 bg=palette["panel_alt"],
                 fg=palette["cyan"],
                 activebackground="#1c3448",
                 activeforeground=palette["text"],
                 relief="flat",
-                padx=10,
+                padx=8,
                 pady=4,
                 font=("Segoe UI", 8),
                 cursor="hand2",
             )
-            btn.pack(side="left", padx=(0, 6))
+            btn.pack(side="left", padx=(0, 5))
 
     def _ask_suggested_question(self, prompt: str) -> None:
         self._chat_input.set(prompt)
@@ -3856,10 +3919,51 @@ class GlobalBanApp:
         self._root.destroy()
 
 
-def main() -> None:
+def _enable_win32_dpi_awareness() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+
+
+def _launch_legacy_tk(config_path: str | None = None) -> None:
+    _enable_win32_dpi_awareness()
     root = tk.Tk()
-    GlobalBanApp(root)
+    app = GlobalBanApp(root)
+    if config_path:
+        app._config_path.set(config_path)
+        app._load_ai_settings()
+        app._update_policy_mode_labels()
     root.mainloop()
+
+
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="GlobalBan Security Console")
+    parser.add_argument("--legacy-tk", action="store_true", help="Launch the legacy Tkinter desktop UI")
+    parser.add_argument("--web-only", action="store_true", help="Run only the local web server without pywebview")
+    parser.add_argument("--port", type=int, default=0, help="Port for --web-only (default: ephemeral free port)")
+    parser.add_argument("--config", type=str, default=None, help="Path to config.yaml")
+    args = parser.parse_args(argv)
+
+    if args.legacy_tk:
+        _launch_legacy_tk(config_path=args.config)
+        return
+
+    if args.web_only:
+        from globalban.web.desktop import run_web_only
+        run_web_only(config_path=args.config, port=args.port)
+        return
+
+    try:
+        from globalban.web.desktop import launch_desktop_app
+        launch_desktop_app(config_path=args.config)
+    except Exception:
+        _launch_legacy_tk(config_path=args.config)
 
 
 if __name__ == "__main__":
