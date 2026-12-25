@@ -3940,6 +3940,18 @@ def _launch_legacy_tk(config_path: str | None = None) -> None:
     root.mainloop()
 
 
+def _repo_venv_python() -> Path | None:
+    repo_root = Path(__file__).resolve().parents[2]
+    candidates = (
+        repo_root / ".venv" / "Scripts" / "python.exe",
+        repo_root / ".venv" / "bin" / "python",
+    )
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def main(argv: list[str] | None = None) -> None:
     import argparse
 
@@ -3954,6 +3966,22 @@ def main(argv: list[str] | None = None) -> None:
         _launch_legacy_tk(config_path=args.config)
         return
 
+    if not os.environ.get("GLOBALBAN_VENV_REEXEC"):
+        try:
+            import fastapi  # noqa: F401
+            import uvicorn  # noqa: F401
+            if not args.web_only:
+                import webview  # noqa: F401
+        except ImportError:
+            venv_python = _repo_venv_python()
+            if venv_python is not None and Path(sys.executable).resolve() != venv_python.resolve():
+                fwd_args = list(sys.argv[1:] if argv is None else argv)
+                env = os.environ.copy()
+                env["GLOBALBAN_VENV_REEXEC"] = "1"
+                raise SystemExit(
+                    subprocess.call([str(venv_python), "-m", "globalban.app", *fwd_args], env=env)
+                )
+
     if args.web_only:
         from globalban.web.desktop import run_web_only
         run_web_only(config_path=args.config, port=args.port)
@@ -3962,7 +3990,11 @@ def main(argv: list[str] | None = None) -> None:
     try:
         from globalban.web.desktop import launch_desktop_app
         launch_desktop_app(config_path=args.config)
-    except Exception:
+    except Exception as exc:
+        print(
+            f"[GlobalBan] WebView2 desktop launch unavailable ({exc}); falling back to legacy Tkinter UI.",
+            file=sys.stderr,
+        )
         _launch_legacy_tk(config_path=args.config)
 
 

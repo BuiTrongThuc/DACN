@@ -229,3 +229,40 @@ def test_copilot_ask_hides_internal_thought_and_final_answer(tmp_path: Path) -> 
         assert "thought" not in data["react_steps"][0]
     finally:
         service.shutdown()
+
+
+def test_app_main_reexecs_repo_venv_when_web_deps_missing(monkeypatch, tmp_path: Path) -> None:
+    import builtins
+    import globalban.app as app_mod
+
+    fake_venv = tmp_path / ".venv" / "Scripts" / "python.exe"
+    fake_venv.parent.mkdir(parents=True, exist_ok=True)
+    fake_venv.write_text("", encoding="utf-8")
+
+    monkeypatch.delenv("GLOBALBAN_VENV_REEXEC", raising=False)
+    monkeypatch.setattr(app_mod, "_repo_venv_python", lambda: fake_venv)
+
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args, **kwargs):
+        if name in {"fastapi", "uvicorn", "webview"}:
+            raise ImportError(f"missing {name}")
+        return real_import(name, *args, **kwargs)
+
+    called: dict[str, object] = {}
+
+    def fake_call(cmd, env=None):
+        called["cmd"] = cmd
+        called["reexec"] = (env or {}).get("GLOBALBAN_VENV_REEXEC")
+        return 0
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    monkeypatch.setattr(app_mod.subprocess, "call", fake_call)
+
+    try:
+        app_mod.main(["--web-only", "--port", "8770"])
+    except SystemExit as exc:
+        assert exc.code == 0
+
+    assert called["cmd"] == [str(fake_venv), "-m", "globalban.app", "--web-only", "--port", "8770"]
+    assert called["reexec"] == "1"
