@@ -14,7 +14,7 @@
 | **Recall (Độ phủ phát hiện)** | **62.5%** | **75.0%** | **100.0%** | Kết hợp UEBA + 4 cơ chế ReAct + Sigma Động nâng độ phủ phát hiện lên 100%. |
 | **F1-Score** | **0.6667** | **0.8571** | **1.0** | Sigma Tĩnh đạt `0.6667`, UEBA đạt `0.8571`, Hệ thống Kết hợp Sigma Động đạt tối đa (`1.0000`). |
 | **Tỷ lệ báo nhầm (FPR)** | **66.67%** | **0.0%** | **0.0%** | Cơ chế Adaptive Role-Threshold & ReAct #4 loại bỏ hoàn toàn báo nhầm từ luật mức Low/Medium. |
-| **Thời gian phát hiện TB (ms)** | **0.050 ms** | **0.086 ms** | **1.356 ms** | Sau khi ReAct tự sinh luật Sigma Động, các lần tấn công lặp lại được bắt tức thì ở tốc độ Sigma (`~0.03 ms`). |
+| **Thời gian phát hiện TB (ms)** | **0.053 ms** | **0.117 ms** | **12.351 ms** | Sau khi ReAct tự sinh luật Sigma Động, các lần tấn công lặp lại được bắt tức thì ở tốc độ Sigma (`~0.03 ms`). |
 
 ---
 
@@ -22,17 +22,17 @@
 
 | Mã Ca (Case ID) | Kỹ thuật MITRE | Nhãn Thực | Sigma | UEBA (Điểm) | Kết Hợp + ReAct (Điểm / Phán quyết) | Thời gian (Sigma / UEBA / Kết hợp) |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| `case-01-benign-office-routine` | **BENIGN-OFFICE** - Nhân viên văn phòng mở Word  | `BENIGN` | **PASS** (TN) | **NORMAL** (`0`) (TN) | **NORMAL** (`0` - `CONFIRMED_BENIGN`) (TN) | `0.05` / `0.14` / `1.92` ms |
-| `case-02-benign-dev-powershell-check` | **BENIGN-DEV-PS** - Developer chạy Get-Process & | `BENIGN` | **ALERT** (FP) | **NORMAL** (`25`) (TN) | **NORMAL** (`20` - `CONFIRMED_BENIGN`) (TN) | `0.05` / `0.08` / `0.41` ms |
-| `case-03-benign-dev-network-diag` | **BENIGN-DEV-NET** - Developer chạy whoami & ipco | `BENIGN` | **ALERT** (FP) | **NORMAL** (`0`) (TN) | **NORMAL** (`0` - `FALSE_POSITIVE_SUPPRESSED`) (TN) | `0.05` / `0.08` / `0.41` ms |
-| `case-04-attack-encoded-powershell` | **T1059.001** - Thực thi PowerShell mã hóa B | `MALICIOUS` | **ALERT** (TP) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `CONFIRMED_ANOMALY`) (TP) | `0.05` / `0.08` / `0.37` ms |
-| `case-05-attack-schtasks-persistence` | **T1053.005** - Tạo Scheduled Task bám trụ h | `MALICIOUS` | **ALERT** (TP) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `KILL_CHAIN_DETECTED`) (TP) | `0.05` / `0.08` / `0.41` ms |
-| `case-06-attack-winrm-cross-channel-correlation` | **T1021.006** - Đăng nhập WinRM từ xa (4624) | `MALICIOUS` | **ALERT** (TP) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `KILL_CHAIN_DETECTED`) (TP) | `0.05` / `0.08` / `0.37` ms |
-| `case-07-attack-lotl-offhours-staging` | **T1078.003** - Chiếm tài khoản văn phòng lú | `MALICIOUS` | **PASS** (FN) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `CONFIRMED_ANOMALY`) (TP) | `0.05` / `0.08` / `3.44` ms |
-| `case-08-attack-greyzone-in-hours-certutil-lolbin` | **T1105** - Tải payload bằng certutil -u | `MALICIOUS` | **PASS** (FN) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `KILL_CHAIN_DETECTED`) (TP) | `0.05` / `0.08` / `3.12` ms |
-| `case-09-attack-killchain-discovery-to-registry-run` | **T1547.001** - Trinh sát nhẹ rồi cài Regist | `MALICIOUS` | **PASS** (FN) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `KILL_CHAIN_DETECTED`) (TP) | `0.05` / `0.08` / `3.67` ms |
-| `case-10-attack-single-event-log-clear` | **T1070.001** - Sự kiện đơn lẻ EventID 1102  | `MALICIOUS` | **ALERT** (TP) | **NORMAL** (`25`) (FN) | **DETECTED** (`90` - `SIGMA_CRITICAL_CONFIRMED`) (TP) | `0.05` / `0.08` / `0.42` ms |
-| `case-11-attack-dev-in-hours-lsass-dump` | **T1003.001** - Tài khoản Dev chạy 1 lệnh ru | `MALICIOUS` | **ALERT** (TP) | **NORMAL** (`20`) (FN) | **DETECTED** (`90` - `SIGMA_CRITICAL_CONFIRMED`) (TP) | `0.05` / `0.08` / `0.38` ms |
+| `case-01-benign-office-routine` | **BENIGN-OFFICE** - Nhân viên văn phòng mở Word  | `BENIGN` | **PASS** (TN) | **NORMAL** (`0`) (TN) | **NORMAL** (`0` - `CONFIRMED_BENIGN`) (TN) | `0.05` / `0.29` / `11.73` ms |
+| `case-02-benign-dev-powershell-check` | **BENIGN-DEV-PS** - Developer chạy Get-Process & | `BENIGN` | **ALERT** (FP) | **NORMAL** (`25`) (TN) | **NORMAL** (`20` - `CONFIRMED_BENIGN`) (TN) | `0.08` / `0.13` / `8.61` ms |
+| `case-03-benign-dev-network-diag` | **BENIGN-DEV-NET** - Developer chạy whoami & ipco | `BENIGN` | **ALERT** (FP) | **NORMAL** (`0`) (TN) | **NORMAL** (`0` - `FALSE_POSITIVE_SUPPRESSED`) (TN) | `0.05` / `0.08` / `8.25` ms |
+| `case-04-attack-encoded-powershell` | **T1059.001** - Thực thi PowerShell mã hóa B | `MALICIOUS` | **ALERT** (TP) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `CONFIRMED_ANOMALY`) (TP) | `0.05` / `0.08` / `9.16` ms |
+| `case-05-attack-schtasks-persistence` | **T1053.005** - Tạo Scheduled Task bám trụ h | `MALICIOUS` | **ALERT** (TP) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `KILL_CHAIN_DETECTED`) (TP) | `0.05` / `0.09` / `7.55` ms |
+| `case-06-attack-winrm-cross-channel-correlation` | **T1021.006** - Đăng nhập WinRM từ xa (4624) | `MALICIOUS` | **ALERT** (TP) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `KILL_CHAIN_DETECTED`) (TP) | `0.05` / `0.08` / `8.44` ms |
+| `case-07-attack-lotl-offhours-staging` | **T1078.003** - Chiếm tài khoản văn phòng lú | `MALICIOUS` | **PASS** (FN) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `CONFIRMED_ANOMALY`) (TP) | `0.05` / `0.12` / `17.93` ms |
+| `case-08-attack-greyzone-in-hours-certutil-lolbin` | **T1105** - Tải payload bằng certutil -u | `MALICIOUS` | **PASS** (FN) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `KILL_CHAIN_DETECTED`) (TP) | `0.05` / `0.14` / `25.75` ms |
+| `case-09-attack-killchain-discovery-to-registry-run` | **T1547.001** - Trinh sát nhẹ rồi cài Regist | `MALICIOUS` | **PASS** (FN) | **ANOMALY** (`100`) (TP) | **DETECTED** (`100` - `KILL_CHAIN_DETECTED`) (TP) | `0.05` / `0.13` / `20.60` ms |
+| `case-10-attack-single-event-log-clear` | **T1070.001** - Sự kiện đơn lẻ EventID 1102  | `MALICIOUS` | **ALERT** (TP) | **NORMAL** (`25`) (FN) | **DETECTED** (`90` - `SIGMA_CRITICAL_CONFIRMED`) (TP) | `0.05` / `0.08` / `8.33` ms |
+| `case-11-attack-dev-in-hours-lsass-dump` | **T1003.001** - Tài khoản Dev chạy 1 lệnh ru | `MALICIOUS` | **ALERT** (TP) | **NORMAL** (`20`) (FN) | **DETECTED** (`90` - `SIGMA_CRITICAL_CONFIRMED`) (TP) | `0.05` / `0.08` / `9.50` ms |
 
 ---
 
@@ -42,7 +42,7 @@
 
 - **`case-07-attack-lotl-offhours-staging` (T1078.003 — Chiếm tài khoản văn phòng lúc 02:15 sáng dùng robocopy/tar gom tài liệu (Living-off-the-Land))**:
   - *Vì sao Sigma bỏ sót (FN)*: Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, AI ReAct đã tự động sinh luật Sigma Động 'sigma-dyn-auto-case-07-attack-lotl-offhours-staging' vào rules\dynamic_sigma_generated.yml để bắt tức thì ở lần sau.
-  - *Vì sao UEBA & ReAct bắt được (TP, Score=100/100, ReAct=['multi_model_consensus_judge'])*: Hoạt động trái khung giờ lịch sử (02:15 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Gom và nén dữ liệu vào thư mục tạm (Data Staging / Collection); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.65 bits/char ≥ 4.35); Gom và nén dữ liệu vào thư mục tạm (Data Staging / Collection); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.37 bits/char ≥ 4.35); Tiến trình mới chưa từng có trong lịch sử user văn phòng: tar.exe, robocopy.exe; Chuỗi tiến trình bất thường: wmiprvse.exe -> tar.exe, wmiprvse.exe -> robocopy.exe
+  - *Vì sao UEBA & ReAct bắt được (TP, Score=100/100, ReAct=['skill:process_lineage_forensics', 'multi_model_consensus_judge'])*: Hoạt động trái khung giờ lịch sử (02:15 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Gom và nén dữ liệu vào thư mục tạm (Data Staging / Collection); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.65 bits/char ≥ 4.35); Gom và nén dữ liệu vào thư mục tạm (Data Staging / Collection); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.37 bits/char ≥ 4.35); Tiến trình mới chưa từng có trong lịch sử user văn phòng: robocopy.exe, tar.exe; Chuỗi tiến trình bất thường: wmiprvse.exe -> tar.exe, wmiprvse.exe -> robocopy.exe
 - **`case-08-attack-greyzone-in-hours-certutil-lolbin` (T1105 — Tải payload bằng certutil -urlcache trong giờ hành chính (ReAct #1 xử lý vùng xám))**:
   - *Vì sao Sigma bỏ sót (FN)*: Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, AI ReAct đã tự động sinh luật Sigma Động 'sigma-dyn-auto-case-08-attack-greyzone-in-hours-certutil-lolbin' vào rules\dynamic_sigma_generated.yml để bắt tức thì ở lần sau.
   - *Vì sao UEBA & ReAct bắt được (TP, Score=100/100, ReAct=['multi_stage_kill_chain', 'multi_model_consensus_judge'])*: Hoạt động trái khung giờ lịch sử (15:30 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Tải tệp từ bên ngoài qua công cụ hệ thống LOLBin (certutil / urlcache); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.63 bits/char ≥ 4.35); Tiến trình mới chưa từng có trong lịch sử user văn phòng: certutil.exe; Chuỗi tiến trình bất thường: cmd.exe -> certutil.exe
@@ -66,9 +66,9 @@
 
 ### 3.4. Các Luật Sigma Động (YAML) Được AI ReAct Tự Động Sinh & Nạp Nóng (`rules/dynamic_sigma_generated.yml`)
 
-- **`sigma-dyn-auto-case-07-attack-lotl-offhours-staging`** (sinh từ `case-07-attack-lotl-offhours-staging`, MITRE `T1078.003`, EventID `[4688, 1]`, Image `['robocopy.exe', 'tar.exe']`, CmdTokens `['c:\\users\\public', 'robocopy.exe']`) → Hot-reload verified: **`True`** (`0.058 ms`).
-- **`sigma-dyn-auto-case-08-attack-greyzone-in-hours-certutil-lolbin`** (sinh từ `case-08-attack-greyzone-in-hours-certutil-lolbin`, MITRE `T1105`, EventID `[4688, 1]`, Image `['certutil.exe']`, CmdTokens `['-urlcache', '-split']`) → Hot-reload verified: **`True`** (`0.043 ms`).
-- **`sigma-dyn-auto-case-09-attack-killchain-discovery-to-registry-run`** (sinh từ `case-09-attack-killchain-discovery-to-registry-run`, MITRE `T1547.001`, EventID `[4688, 1, 13]`, Image `['reg.exe']`, CmdTokens `['currentversion\\run', 'c:\\users\\public']`) → Hot-reload verified: **`True`** (`0.08 ms`).
+- **`sigma-dyn-auto-case-07-attack-lotl-offhours-staging`** (sinh từ `case-07-attack-lotl-offhours-staging`, MITRE `T1078.003`, EventID `[4688, 1]`, Image `['robocopy.exe', 'tar.exe']`, CmdTokens `['c:\\users\\public', 'robocopy.exe']`) → Hot-reload verified: **`True`** (`0.201 ms`).
+- **`sigma-dyn-auto-case-08-attack-greyzone-in-hours-certutil-lolbin`** (sinh từ `case-08-attack-greyzone-in-hours-certutil-lolbin`, MITRE `T1105`, EventID `[4688, 1]`, Image `['certutil.exe']`, CmdTokens `['-urlcache', '-split']`) → Hot-reload verified: **`True`** (`0.071 ms`).
+- **`sigma-dyn-auto-case-09-attack-killchain-discovery-to-registry-run`** (sinh từ `case-09-attack-killchain-discovery-to-registry-run`, MITRE `T1547.001`, EventID `[4688, 1, 13]`, Image `['reg.exe']`, CmdTokens `['currentversion\\run', 'c:\\users\\public']`) → Hot-reload verified: **`True`** (`0.264 ms`).
 
 ---
 
