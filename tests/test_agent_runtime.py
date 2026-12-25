@@ -75,6 +75,11 @@ def test_runtime_executes_iterative_react_loop_with_model_chosen_tools():
         "security_event_collector",
         "threat_intelligence_lookup",
     ]
+    assert run.plan.tools == (
+        "process_monitor",
+        "security_event_collector",
+        "threat_intelligence_lookup",
+    )
     assert all(r.ok for r in run.results)
     assert "Confirmed T1059.001" in run.final_answer
 

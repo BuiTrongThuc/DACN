@@ -79,11 +79,27 @@ class SequenceCorrelator:
                 reasons.append(baseline_reason)
         if score < 60:
             return None
+
+        # Truy nguyên địa chỉ IP nguồn từ sự kiện hiện tại hoặc chuỗi sự kiện trước đó (ví dụ Logon 4624/4625)
+        source_ip = event.source_ip
+        if source_ip is None:
+            for past_event in reversed(events):
+                if past_event.source_ip is not None:
+                    source_ip = past_event.source_ip
+                    break
+
+        host_name = event.host or event.provider
+        if not host_name or host_name == "unknown":
+            for past_event in reversed(events):
+                if past_event.host:
+                    host_name = past_event.host
+                    break
+
         return RiskCandidate(
             timestamp=event.timestamp,
-            host=event.host or event.provider,
-            username=event.username,
-            source_ip=event.source_ip,
+            host=host_name or "unknown-host",
+            username=event.username or "",
+            source_ip=source_ip,
             score=min(score, 100),
             reasons=tuple(dict.fromkeys(reasons)),
             event_ids=tuple(sorted({item.event_id for item in events})),

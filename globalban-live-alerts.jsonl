@@ -1,0 +1,2 @@
+{"timestamp": "2026-11-21T13:46:16.673312+00:00", "event": "MONITOR_STARTED", "baseline_total": 2725, "channels": ["Security", "Microsoft-Windows-PowerShell/Operational", "System", "Microsoft-Windows-Sysmon/Operational"], "poll_interval": 5, "alert_threshold": 60}
+{"timestamp": "2026-11-21T13:46:57.694715+00:00", "event": "MONITOR_STARTED", "baseline_total": 2725, "channels": ["Security", "Microsoft-Windows-PowerShell/Operational", "System", "Microsoft-Windows-Sysmon/Operational"], "poll_interval": 5, "alert_threshold": 60}

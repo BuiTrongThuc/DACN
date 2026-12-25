@@ -4,6 +4,7 @@ import queue
 import json
 import re
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -13,10 +14,103 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from collections import Counter
+from collections.abc import Iterable, Mapping
+from urllib.error import URLError
+from urllib.parse import urlsplit
+from urllib.request import urlopen
 
 import yaml
 
-from globalban.config import load_config
+from globalban.ai.client import is_local_ai_endpoint
+from globalban.config import AIConfig, load_config
+
+
+def local_ai_start_command(provider: str, base_url: str) -> tuple[str, ...] | None:
+    parsed = urlsplit(base_url)
+    if (
+        provider.strip().lower() != "ollama"
+        or parsed.scheme not in {"http", "https"}
+        or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+    ):
+        return None
+    executable = shutil.which("ollama")
+    return (executable, "serve") if executable else None
+
+
+def _apply_chat_ai_settings(model: str, base_url: str) -> None:
+    selected_model = model.strip()
+    endpoint = base_url.strip()
+    if not selected_model:
+        raise ValueError("Local AI model cannot be empty")
+    if not is_local_ai_endpoint(endpoint):
+        raise ValueError("AI SOC Chat only supports local or trusted lab-network endpoints")
+    os.environ["GLOBALBAN_AI_MODEL"] = selected_model
+    os.environ["GLOBALBAN_AI_MODEL_SMALL"] = selected_model
+    os.environ["GLOBALBAN_AI_BASE_URL"] = endpoint
+
+
+def _format_trace_value(value: object, *, limit: int = 320) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+    if len(text) > limit:
+        return text[: limit - 1] + "…"
+    return text
+
+
+def _format_react_trace(trace: Iterable[Mapping[str, object]]) -> str:
+    lines = ["• Điều tra ReAct (công cụ và quan sát):"]
+    displayed_steps = 0
+    for step in trace:
+        action = str(step.get("action") or "").strip()
+        if not action or action.upper() == "FINAL_ANSWER":
+            continue
+        displayed_steps += 1
+        action_input = step.get("action_input")
+        observation = step.get("observation")
+        lines.append(f"  {displayed_steps}. Tool: {action}")
+        if action_input:
+            lines.append(f"     Input: {_format_trace_value(action_input)}")
+        if observation:
+            lines.append(f"     Quan sát: {_format_trace_value(observation)}")
+    return "\n".join(lines) if displayed_steps else ""
+
+
+def _prevention_status(record: Mapping[str, object]) -> tuple[str, bool]:
+    actions = record.get("prevention_actions")
+    action_records = actions if isinstance(actions, list) else []
+    executed: list[str] = []
+    dry_run: list[str] = []
+    rejected: list[str] = []
+    unknown: list[str] = []
+    for action in action_records:
+        if not isinstance(action, Mapping):
+            continue
+        action_type = str(action.get("action_type") or "action").upper()
+        target = str(action.get("target") or "").strip()
+        label = f"{action_type}: {target}" if target else action_type
+        status = str(action.get("status") or "").strip().lower()
+        if status in {"blocked", "executed"}:
+            executed.append(label)
+        elif status == "prevented_dry_run":
+            dry_run.append(label)
+        elif status == "rejected":
+            rejected.append(label)
+        else:
+            unknown.append(label)
+
+    summaries = []
+    if executed:
+        summaries.append("ĐÃ THỰC THI: " + "; ".join(executed))
+    if dry_run:
+        summaries.append("DRY-RUN, chưa thực thi: " + "; ".join(dry_run))
+    if rejected:
+        summaries.append("TỪ CHỐI: " + "; ".join(rejected))
+    if unknown:
+        summaries.append("Không rõ trạng thái: " + "; ".join(unknown))
+    if summaries:
+        return " | ".join(summaries), bool(executed)
+    if record.get("auto_prevented"):
+        return "Không xác định trạng thái hành động (bản ghi cũ)", False
+    return "Chỉ phát hiện; không thực thi hành động", False
 
 
 class GlobalBanApp:
@@ -30,6 +124,7 @@ class GlobalBanApp:
         self._root.geometry("1440x830")
         self._root.minsize(1120, 760)
         self._process: subprocess.Popen[str] | None = None
+        self._ai_process: subprocess.Popen[str] | None = None
         self._proxy_process: subprocess.Popen[str] | None = None
         self._proxy_output_queue: queue.Queue[str] = queue.Queue()
         self._proxy_lines: list[str] = []
@@ -57,7 +152,10 @@ class GlobalBanApp:
         self._live_window: tk.Frame | None = None
         self._live_tree: ttk.Treeview | None = None
         self._live_alert_count_var: tk.StringVar | None = None
-        self._live_last_seen: int = 0
+        self._live_monitor_process: subprocess.Popen[bytes] | None = None
+        self._live_monitor_button: tk.Button | None = None
+        self._live_monitor_stopping = False
+        self._live_prev_critical: int | None = None
         self._live_refresh_job: str | None = None
         self._chat_window: tk.Frame | None = None
         self._chat_log: tk.Text | None = None
@@ -2415,11 +2513,22 @@ class GlobalBanApp:
         btn_frame.pack(side="right", anchor="n")
         self._live_monitor_status = tk.StringVar(value="Chưa chạy")
         tk.Label(btn_frame, textvariable=self._live_monitor_status,
-                 fg=palette["amber"], bg=palette["bg"], font=("Consolas", 8, "bold")).pack(side="left", padx=(0, 8))
-        tk.Button(btn_frame, text="▶  Khởi động Live Monitor",
-                  command=self._start_live_monitor,
-                  bg=palette["red"], fg="white", relief="flat",
-                  padx=12, pady=5, font=("Segoe UI", 9, "bold")).pack(side="left")
+                 fg=palette["amber"], bg=palette["bg"], font=("Consolas", 8, "bold")).pack(side="left", padx=(0, 10))
+        self._live_monitor_button = tk.Button(
+            btn_frame,
+            text="▶  Khởi động Live Monitor",
+            command=self._toggle_live_monitor,
+            bg=palette["red"],
+            fg="white",
+            relief="flat",
+            padx=14,
+            pady=6,
+            font=("Segoe UI", 9, "bold"),
+        )
+        self._live_monitor_button.pack(side="left")
+        if self._live_monitor_process is not None and self._live_monitor_process.poll() is None:
+            self._live_monitor_status.set("ĐANG CHẠY")
+            self._live_monitor_button.configure(text="■  Dừng Live Monitor")
         tk.Button(btn_frame, text="↺  Làm mới",
                   command=self._refresh_live_view,
                   bg=palette["panel_alt"], fg=palette["text"], relief="flat",
@@ -2439,7 +2548,7 @@ class GlobalBanApp:
         self._live_last_event_var = tk.StringVar(value="—")
         for col, (label, var, color) in enumerate([
             ("TỔNG BẤT THƯỜNG", self._live_alert_count_var, palette["red"]),
-            ("🛡️ AI ĐÃ TỰ ĐỘNG CHẶN", self._live_prevented_var, palette["green"]),
+            ("ĐÃ THỰC THI THẬT", self._live_prevented_var, palette["green"]),
             ("CRITICAL (>=90)", self._live_critical_var, "#ff3355"),
             ("VỊ TRÍ GẦN NHẤT", self._live_last_event_var, palette["cyan"]),
         ]):
@@ -2460,7 +2569,7 @@ class GlobalBanApp:
         self._live_pulse_dot = tk.Label(top_row, text="●", fg=palette["red"],
                                          bg=palette["panel"], font=("Segoe UI", 13))
         self._live_pulse_dot.pack(side="left")
-        tk.Label(top_row, text="BẢNG THEO DÕI VỊ TRÍ BẤT THƯỜNG & HÀNH ĐỘNG AI AGENT ĐÃ NGĂN CHẶN",
+        tk.Label(top_row, text="BẢNG CẢNH BÁO VÀ TRẠNG THÁI HÀNH ĐỘNG",
                  fg=palette["text"], bg=palette["panel"],
                  font=("Segoe UI", 10, "bold")).pack(side="left", padx=(7, 0))
         self._live_file_label = tk.StringVar(value="globalban-live-alerts.jsonl")
@@ -2477,8 +2586,8 @@ class GlobalBanApp:
             "host": "Ở đâu (Máy/Host)",
             "user": "Tài khoản (User)",
             "events": "Kênh / Event ID",
-            "prevention": "🛡️ AI Agent Đã Ngăn Chặn",
-            "reasons": "Chi tiết hành vi & Lệnh thực thi",
+            "prevention": "Hành động / trạng thái",
+            "reasons": "Chi tiết hành vi",
         }
         widths = {
             "time": 85,
@@ -2498,8 +2607,13 @@ class GlobalBanApp:
         self._live_tree.tag_configure("prevented", background="#0c261b", foreground="#36d58b")
         self._live_tree.tag_configure("event",    background="#0d1a2a", foreground="#49a6ff")
         scrollbar = ttk.Scrollbar(body, orient="vertical", command=self._live_tree.yview)
-        self._live_tree.configure(yscrollcommand=scrollbar.set)
+        xscrollbar = ttk.Scrollbar(body, orient="horizontal", command=self._live_tree.xview)
+        self._live_tree.configure(
+            xscrollcommand=xscrollbar.set,
+            yscrollcommand=scrollbar.set,
+        )
         scrollbar.pack(side="right", fill="y")
+        xscrollbar.pack(side="bottom", fill="x")
         self._live_tree.pack(fill="both", expand=True)
         self._live_prev_critical = 0
         self._refresh_live_view()
@@ -2540,6 +2654,8 @@ class GlobalBanApp:
                         rec = _json.loads(line)
                     except _json.JSONDecodeError:
                         continue
+                    if not isinstance(rec, dict):
+                        continue
                     evt = rec.get("event", "")
                     ts = rec.get("timestamp", "")[:19].replace("T", " ")
                     if evt == "LIVE_ALERT":
@@ -2550,17 +2666,9 @@ class GlobalBanApp:
                             critical_count += 1
                         else:
                             high_count += 1
-                        p_actions = rec.get("prevention_actions") or []
-                        if p_actions or rec.get("auto_prevented"):
+                        prevention_text, was_executed = _prevention_status(rec)
+                        if was_executed:
                             prevented_count += 1
-                        if p_actions and isinstance(p_actions, list):
-                            prev_str = " ; ".join(
-                                f"✓ {p.get('action_type', 'block').upper()}: {p.get('target', '')}"
-                                for p in p_actions
-                                if isinstance(p, dict)
-                            )
-                        else:
-                            prev_str = "✓ Đã tự động cô lập / chặn" if score >= 60 else "—"
                         host_val = rec.get("host", "-")
                         user_val = rec.get("username", "-")
                         eids_val = str(rec.get("event_ids", []))
@@ -2576,7 +2684,7 @@ class GlobalBanApp:
                             ts, severity, str(score),
                             host_val, user_val,
                             eids_val,
-                            prev_str,
+                            prevention_text,
                             " | ".join(reasons_list),
                         ))
                     elif evt == "WINDOWS_EVENT":
@@ -2603,8 +2711,9 @@ class GlobalBanApp:
                             status_col,
                             detail_text[:180],
                         ))
-            except OSError:
-                pass
+            except OSError as exc:
+                if hasattr(self, "_live_file_label") and self._live_file_label is not None:
+                    self._live_file_label.set(f"Không đọc được log: {exc}")
         if self._live_alert_count_var is not None:
             self._live_alert_count_var.set(str(total_alerts))
         if hasattr(self, "_live_prevented_var") and self._live_prevented_var is not None:
@@ -2623,15 +2732,15 @@ class GlobalBanApp:
         for row in list(reversed(rows_event[-20:])):
             self._live_tree.insert("", "end", values=row, tags=("event",))
         new_critical = critical_count
-        prev = getattr(self, "_live_prev_critical", 0)
-        if new_critical > prev and new_critical > 0 and rows_alert:
+        prev = self._live_prev_critical
+        if prev is not None and new_critical > prev and new_critical > 0 and rows_alert:
             self._show_critical_popup(rows_alert[-1])
         self._live_prev_critical = new_critical
 
     def _show_critical_popup(self, row: tuple) -> None:
         try:
             popup = tk.Toplevel(self._root)
-            popup.title("CRITICAL ALERT — AI AGENT AUTO-PREVENTED")
+            popup.title("CRITICAL ALERT — GlobalBan")
             popup.configure(bg="#1a0505")
             popup.geometry("580x250")
             popup.resizable(False, False)
@@ -2639,10 +2748,10 @@ class GlobalBanApp:
             info = (
                 f"📍 Vị trí phát hiện: Máy {row[3]}  |  Tài khoản: {row[4]}  |  Event: {row[5]}\n"
                 f"⚡ Điểm rủi ro: {row[2]}/100 ({row[1]})\n"
-                f"🛡️ Hành động đã chặn: {row[6][:85]}\n"
+                f"Trạng thái hành động: {row[6][:85]}\n"
                 f"🔍 Nguyên nhân: {row[7][:85]}"
             )
-            tk.Label(popup, text="PHÁT HIỆN & ĐÃ TỰ ĐỘNG NGĂN CHẶN!",
+            tk.Label(popup, text="PHÁT HIỆN CẢNH BÁO CRITICAL",
                      fg="#ff3355", bg="#1a0505",
                      font=("Bahnschrift", 18, "bold")).pack(pady=(18, 8))
             tk.Label(popup, text=info, fg="#ffcccc", bg="#1a0505",
@@ -2653,6 +2762,13 @@ class GlobalBanApp:
             self._root.after(15000, lambda: popup.destroy() if popup.winfo_exists() else None)
         except Exception:
             pass
+
+    def _toggle_live_monitor(self) -> None:
+        process = self._live_monitor_process
+        if process is not None and process.poll() is None:
+            self._stop_live_monitor()
+            return
+        self._start_live_monitor()
 
     def _format_remote_ingest_banner(self) -> str:
         try:
@@ -2671,30 +2787,107 @@ class GlobalBanApp:
             return "VMware Bridge (HTTP Ingest): Cổng 8765 (xem config/config.yaml)"
 
     def _start_live_monitor(self) -> None:
-        import subprocess as _sp
-        import sys as _sys
-        from pathlib import Path as _Path
-        monitor_script = _Path(__file__).resolve().parents[2] / "live_monitor.py"
+        monitor_script = Path(__file__).resolve().parents[2] / "live_monitor.py"
         if not monitor_script.exists():
             messagebox.showerror("Live Monitor",
-                                 f"Khong tim thay live_monitor.py tai:\n{monitor_script}")
+                                 f"Không tìm thấy live_monitor.py tại:\n{monitor_script}")
             return
-        cmd = [_sys.executable, str(monitor_script), "--config", str(self._resolve_config_path())]
+        live_enforce = os.getenv("GLOBALBAN_LIVE_ENFORCE", "0").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        if live_enforce and not messagebox.askyesno(
+            "Xác nhận thực thi hành động thật",
+            "GLOBALBAN_LIVE_ENFORCE đang bật. Live Monitor có thể thay đổi Firewall hoặc trạng thái tài khoản. Tiếp tục?",
+            icon="warning",
+            parent=self._root,
+        ):
+            return
+        cmd = [sys.executable, str(monitor_script), "--config", str(self._resolve_config_path())]
         if self._live_mode.get():
             cmd.append("--live")
         try:
-            _sp.Popen(
+            self._live_monitor_process = subprocess.Popen(
                 cmd,
                 cwd=str(monitor_script.parent),
-                creationflags=getattr(_sp, "CREATE_NEW_CONSOLE", 0),
+                creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
             )
-            if hasattr(self, "_live_monitor_status") and self._live_monitor_status is not None:
-                mode_tag = "DANG CHAY (LIVE + VMWARE)" if self._live_mode.get() else "DANG CHAY (SAFE + VMWARE)"
-                self._live_monitor_status.set(mode_tag)
+            self._live_monitor_stopping = False
+            self._live_monitor_status.set("ĐANG KHỞI ĐỘNG")
+            if self._live_monitor_button is not None:
+                self._live_monitor_button.configure(state="disabled")
+            self._root.after(500, self._check_live_monitor)
             if hasattr(self, "_live_remote_info_var") and self._live_remote_info_var is not None:
                 self._live_remote_info_var.set(self._format_remote_ingest_banner())
         except OSError as exc:
-            messagebox.showerror("Live Monitor", f"Khong the khoi dong: {exc}")
+            self._live_monitor_process = None
+            self._live_monitor_status.set("Không khởi động được")
+            messagebox.showerror("Live Monitor", f"Không thể khởi động: {exc}", parent=self._root)
+
+    def _check_live_monitor(self) -> None:
+        process = self._live_monitor_process
+        if process is None:
+            return
+        return_code = process.poll()
+        if return_code is None:
+            if not self._live_monitor_stopping:
+                self._live_monitor_status.set("ĐANG CHẠY")
+                if self._live_monitor_button is not None:
+                    self._live_monitor_button.configure(
+                        text="■  Dừng Live Monitor",
+                        state="normal",
+                    )
+            self._root.after(1000, self._check_live_monitor)
+            return
+        self._finish_live_monitor(return_code)
+
+    def _finish_live_monitor(self, return_code: int) -> None:
+        was_stopping = self._live_monitor_stopping
+        self._live_monitor_process = None
+        self._live_monitor_stopping = False
+        if was_stopping or return_code == 0:
+            self._live_monitor_status.set("Đã dừng")
+        else:
+            self._live_monitor_status.set(f"Lỗi ({return_code})")
+            self._output_queue.put(
+                f"[ERROR] Live Monitor exited with code {return_code}."
+            )
+        if self._live_monitor_button is not None:
+            self._live_monitor_button.configure(
+                text="▶  Khởi động Live Monitor",
+                state="normal",
+            )
+
+    def _stop_live_monitor(self, *, wait: bool = False) -> None:
+        process = self._live_monitor_process
+        if process is None:
+            return
+        if process.poll() is None:
+            self._live_monitor_stopping = True
+            self._live_monitor_status.set("ĐANG DỪNG")
+            if self._live_monitor_button is not None:
+                self._live_monitor_button.configure(state="disabled")
+            try:
+                process.terminate()
+                if wait:
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=2)
+            except OSError as exc:
+                self._live_monitor_stopping = False
+                self._live_monitor_status.set("Không dừng được")
+                self._output_queue.put(
+                    f"[ERROR] Could not stop Live Monitor: {exc}"
+                )
+                return
+        return_code = process.poll()
+        if return_code is None:
+            self._root.after(250, self._check_live_monitor)
+        else:
+            self._finish_live_monitor(return_code)
 
     # ── AI SOC CHAT PANEL (NATURAL LANGUAGE) ───────────────────────────────
 
@@ -3059,6 +3252,11 @@ class GlobalBanApp:
         question = self._chat_input.get().strip()
         if not question:
             return
+        try:
+            _apply_chat_ai_settings(self._ai_model.get(), self._ai_base_url.get())
+        except ValueError as exc:
+            self._append_chat_message("AI SOC Agent", f"[Lỗi cấu hình AI]: {exc}")
+            return
         self._chat_input.set("")
         if self._chat_entry is not None and self._chat_entry.winfo_exists():
             self._chat_entry.focus_set()
@@ -3081,9 +3279,12 @@ class GlobalBanApp:
                 self._nl_agent = NaturalLanguageAgent()
             response = self._nl_agent.ask(question)  # type: ignore[attr-defined]
             clean_answer = response.answer.replace("**", "").replace("`", "")
+            react_trace = _format_react_trace(response.react_trace)
+            if react_trace:
+                clean_answer = f"{clean_answer}\n\n{react_trace}"
             mem_turns = len(self._nl_agent.history) // 2  # type: ignore[attr-defined]
             meta = (
-                f"Model: {response.model_used} [{response.complexity}] | "
+                f"Mode: {response.mode} | Model: {response.model_used} [{response.complexity}] | "
                 f"Bộ nhớ: {mem_turns} lượt | Bằng chứng: {response.evidence_count}"
             )
             self._root.after(
@@ -3425,7 +3626,7 @@ class GlobalBanApp:
             )
             return
         try:
-            load_config(config)
+            app_config = load_config(config)
         except (OSError, ValueError, yaml.YAMLError) as exc:
             messagebox.showerror(self._translate("config_invalid"), str(exc))
             return
@@ -3437,6 +3638,7 @@ class GlobalBanApp:
         ):
             self._live_mode.set(False)
             return
+        self._prepare_local_ai(app_config.ai)
         try:
             command = [sys.executable, "-m", "globalban.main", "--config", str(config)]
             command.append("--live" if self._live_mode.get() else "--dry-run")
@@ -3449,6 +3651,7 @@ class GlobalBanApp:
                 cwd=Path(__file__).resolve().parents[2],
             )
         except OSError as exc:
+            self._stop_local_ai()
             messagebox.showerror(self._translate("config_invalid"), str(exc))
             return
         self._log_lines.clear()
@@ -3472,6 +3675,102 @@ class GlobalBanApp:
         self._stop_button.configure(state="normal")
         self._update_policy_mode_labels()
         threading.Thread(target=self._read_output, daemon=True).start()
+
+    def _prepare_local_ai(self, ai_config: AIConfig) -> None:
+        if not ai_config.enabled:
+            self._ai_status.set("AI: disabled")
+            self._output_queue.put("[INFO] Local AI is disabled in the active configuration.")
+            return
+        parsed = urlsplit(ai_config.base_url)
+        is_loopback = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        if is_loopback:
+            try:
+                with urlopen(f"{ai_config.base_url.rstrip('/')}/models", timeout=0.3):
+                    self._ai_status.set("AI: runtime connected")
+                    self._output_queue.put("[INFO] Local AI endpoint is already available.")
+                    return
+            except (OSError, URLError, ValueError):
+                pass
+        command = local_ai_start_command(ai_config.provider, ai_config.base_url)
+        if command is None:
+            provider = ai_config.provider.strip().lower()
+            if provider == "ollama" and is_loopback:
+                detail = "Ollama executable was not found. Install/start Ollama to enable local AI."
+            elif provider == "ollama":
+                detail = "Configured Ollama endpoint is not loopback; automatic startup was skipped."
+            else:
+                detail = f"{ai_config.provider} endpoint is unavailable; start its local server manually."
+            self._ai_status.set("AI: unavailable")
+            self._output_queue.put(f"[WARNING] {detail} Monitor will continue without AI.")
+            return
+        if self._ai_process is not None and self._ai_process.poll() is None:
+            self._ai_status.set("AI: starting")
+            self._output_queue.put("[INFO] Ollama was already started by this app.")
+            threading.Thread(
+                target=self._wait_for_local_ai,
+                args=(ai_config.base_url, self._ai_process),
+                daemon=True,
+            ).start()
+            return
+        try:
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                cwd=Path(__file__).resolve().parents[2],
+            )
+        except OSError as exc:
+            self._ai_status.set("AI: unavailable")
+            self._output_queue.put(f"[WARNING] Could not start Ollama: {exc}")
+            return
+        self._ai_process = process
+        self._ai_status.set("AI: starting")
+        self._output_queue.put("[INFO] Starting local Ollama service; no model will be downloaded.")
+        threading.Thread(
+            target=self._read_ai_output, args=(process,), daemon=True
+        ).start()
+        threading.Thread(
+            target=self._wait_for_local_ai,
+            args=(ai_config.base_url, process),
+            daemon=True,
+        ).start()
+
+    def _read_ai_output(self, process: subprocess.Popen[str]) -> None:
+        if process.stdout is None:
+            return
+        for line in process.stdout:
+            self._output_queue.put(f"[OLLAMA] {line.rstrip()}")
+
+    def _wait_for_local_ai(
+        self, base_url: str, process: subprocess.Popen[str]
+    ) -> None:
+        deadline = time.monotonic() + 30
+        models_url = f"{base_url.rstrip('/')}/models"
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                self._output_queue.put(
+                    "[AI] runtime unavailable: Ollama exited before the API became available."
+                )
+                return
+            try:
+                with urlopen(models_url, timeout=1):
+                    self._output_queue.put("[AI] runtime connected")
+                    return
+            except (OSError, URLError, ValueError):
+                time.sleep(0.5)
+        self._output_queue.put("[AI] runtime unavailable: timed out waiting for Ollama API.")
+
+    def _stop_local_ai(self) -> None:
+        process = self._ai_process
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        self._ai_process = None
 
     def _read_output(self) -> None:
         if self._process is None or self._process.stdout is None:
@@ -3500,6 +3799,10 @@ class GlobalBanApp:
         try:
             while True:
                 line = self._output_queue.get_nowait()
+                if line == "[AI] runtime connected":
+                    self._ai_status.set("AI: runtime connected")
+                elif line.startswith("[AI] runtime unavailable:"):
+                    self._ai_status.set("AI: unavailable")
                 self._log_lines.append(line)
                 self._ingest_ui_event(line)
                 self._event_count += int(
@@ -3539,7 +3842,9 @@ class GlobalBanApp:
 
     def _close(self) -> None:
         self._stop()
+        self._stop_live_monitor(wait=True)
         self._stop_proxy()
+        self._stop_local_ai()
         self._close_telemetry_panel()
         self._close_audit_panel()
         self._close_prevention_panel()

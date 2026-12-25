@@ -28,3 +28,13 @@ def test_config_and_client_reject_cloud_gemini_or_openai_endpoints(tmp_path):
 
     with pytest.raises(ValueError, match="Cloud AI endpoint"):
         AIClient(base_url="https://generativelanguage.googleapis.com/v1beta/openai")
+
+
+def test_config_rejects_other_public_ai_endpoints(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        "ai:\n  enabled: true\n  base_url: https://api.groq.com/openai/v1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="cloud APIs are not allowed"):
+        load_config(path)

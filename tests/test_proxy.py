@@ -2,13 +2,13 @@ import json
 
 import pytest
 
-from globalban.proxy import validate_api_request
+from globalban.proxy import ProxyConfig, validate_api_request
 
 
 def _body(user_payload: dict[str, object]) -> bytes:
     return json.dumps(
         {
-            "model": "gpt-4o-mini",
+            "model": "qwen2.5:7b-instruct",
             "temperature": 0,
             "messages": [
                 {"role": "system", "content": "return JSON"},
@@ -88,3 +88,10 @@ def test_proxy_accepts_allowlisted_windows_metadata():
             }
         )
     )
+
+
+def test_proxy_only_allows_local_or_lan_ai_upstreams():
+    assert ProxyConfig(upstream_base_url="http://127.0.0.1:11434/v1")
+    assert ProxyConfig(upstream_base_url="http://192.168.1.20:1234/v1")
+    with pytest.raises(ValueError, match="cloud AI endpoints are forbidden"):
+        ProxyConfig(upstream_base_url="https://generativelanguage.googleapis.com/v1beta/openai")

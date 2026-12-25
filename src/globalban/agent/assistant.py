@@ -61,6 +61,19 @@ SYSTEM_PERSONA_PROMPT = (
 )
 
 _BASE64_TOKEN_RE = re.compile(r"(?:-[eE](?:nc(?:odedcommand)?)?\s+|FromBase64String\(\s*['\"])([A-Za-z0-9+/]{12,}={0,2})")
+_LOCAL_LLM_TIMEOUT_SECONDS = 30.0
+
+
+def local_react_steps_enabled() -> bool:
+    """Enable model-selected local ReAct steps by default; allow explicit offline-only operation."""
+    if os.getenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK") == "1":
+        return False
+    return os.getenv("GLOBALBAN_ENABLE_LLM_REACT_STEPS", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
 
 
 def extract_and_decode_base64_payloads(texts: list[str]) -> list[dict[str, str]]:
@@ -1000,9 +1013,7 @@ class NaturalLanguageAgent:
 
         def _make_llm_step_for_model(target_model: str) -> Callable[[list[dict[str, str]]], str | None]:
             def _step(messages: list[dict[str, str]]) -> str | None:
-                if os.getenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK") == "1":
-                    return None
-                if os.getenv("GLOBALBAN_ENABLE_LLM_REACT_STEPS") != "1":
+                if not local_react_steps_enabled():
                     return None
                 body = json.dumps(
                     {
@@ -1022,7 +1033,7 @@ class NaturalLanguageAgent:
                     },
                     method="POST",
                 )
-                with urlopen(req, timeout=1.5) as resp:
+                with urlopen(req, timeout=_LOCAL_LLM_TIMEOUT_SECONDS) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                     return str(data["choices"][0]["message"]["content"])
 
@@ -1147,8 +1158,10 @@ class NaturalLanguageAgent:
 
         local_api_key = os.getenv("GLOBALBAN_AI_API_KEY") or "ollama-local"
         if intent != "unknown_out_of_scope" and os.getenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK") != "1":
-            # Prioritize fast 3B model first if primary 7B times out on CPU so interactive chat always responds quickly
-            fast_candidates = list(dict.fromkeys([DEFAULT_SMALL_MODEL] + list(route.fallback_chain)))
+            # Honor intent-based routing, which already incorporates the app's selected model.
+            fast_candidates = list(
+                dict.fromkeys([chosen_model] + list(route.fallback_chain))
+            )
             for candidate_model in fast_candidates[:2]:
                 llm_answer = self._try_local_llm(
                     clean_query,
@@ -1188,7 +1201,10 @@ class NaturalLanguageAgent:
                         consensus_agreement=consensus_agreement,
                     )
 
-        offline_model_label = f"{chosen_model} (Local ReAct Engine | Judge: {', '.join(route.judge_models)})"
+        offline_model_label = (
+            "Offline ReAct fallback "
+            f"(local LLM unavailable; configured model: {resolve_local_model(os.getenv('GLOBALBAN_AI_MODEL'))})"
+        )
         offline_answer = self._synthesize_direct_answer(
             clean_query,
             intent=intent,
@@ -1433,7 +1449,7 @@ class NaturalLanguageAgent:
             method="POST",
         )
         try:
-            with urlopen(request, timeout=2.5) as response:
+            with urlopen(request, timeout=_LOCAL_LLM_TIMEOUT_SECONDS) as response:
                 if not use_stream:
                     result = json.loads(response.read().decode("utf-8"))
                     content = result["choices"][0]["message"]["content"]

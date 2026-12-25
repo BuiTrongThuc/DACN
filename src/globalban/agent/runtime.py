@@ -419,12 +419,11 @@ class AgentRuntime:
             )
 
         base_plan = choose_tools(win_events, risk_score=verdict.final_score)
-        merged_tools = tuple(dict.fromkeys(chosen_tools + list(base_plan.tools)))
         merged_mitre = tuple(dict.fromkeys(list(verdict.mitre_techniques) + list(base_plan.mitre_attack)))
         merged_skills = tuple(dict.fromkeys(list(verdict.skills_used) + list(relevant_skills) + list(base_plan.skills)))
         dynamic_plan = ToolPlan(
             attack_hypotheses=base_plan.attack_hypotheses,
-            tools=merged_tools,
+            tools=tuple(chosen_tools),
             mitre_attack=merged_mitre,
             requires_approval=base_plan.requires_approval,
             reasons=base_plan.reasons + (verdict.rationale,),

@@ -1,4 +1,4 @@
-"""Allowlisted API egress proxy for the Ubuntu host."""
+"""Allowlisted proxy for local Ollama/LM Studio inference on a lab network."""
 
 import json
 import os
@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from globalban.ai.client import is_local_ai_endpoint
 from globalban.privacy.egress_check import (
     validate_ai_payload,
     validate_risk_payload,
@@ -21,6 +22,13 @@ class ProxyConfig:
     bind_host: str = "127.0.0.1"
     port: int = 8080
     upstream_base_url: str = "http://localhost:11434/v1"
+
+    def __post_init__(self) -> None:
+        if not is_local_ai_endpoint(self.upstream_base_url):
+            raise ValueError(
+                "GLOBALBAN_PROXY_UPSTREAM must point to a local or LAN Ollama/LM Studio endpoint; "
+                "cloud AI endpoints are forbidden"
+            )
 
 
 def validate_api_request(body: bytes) -> None:

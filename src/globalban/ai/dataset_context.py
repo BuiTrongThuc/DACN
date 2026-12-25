@@ -79,8 +79,13 @@ class ADGenPreprocessor:
 
     source = "AD-GEN"
 
-    def __init__(self, root: Path, *, max_records: int = 20000) -> None:
+    def __init__(self, root: Path | None = None, *, max_records: int = 20000) -> None:
+        if root is None:
+            cwd = Path.cwd()
+            root = Path(os.getenv("GLOBALBAN_ADGEN_PATH", str(cwd / "AD-GEN")))
         self._records: list[tuple[set[str], DatasetReference]] = []
+        if not root.exists():
+            return
 
         # 1. Ưu tiên đọc từ file adgen_sample.csv đã chuẩn bị và cân bằng rủi ro
         csv_candidates = [
@@ -139,8 +144,15 @@ class WinLolbinPreprocessor:
 
     source = "WinLOLBIN-GT"
 
-    def __init__(self, root: Path, *, max_records: int = 20000) -> None:
+    def __init__(self, root: Path | None = None, *, max_records: int = 20000) -> None:
+        if root is None:
+            cwd = Path.cwd()
+            root = Path(
+                os.getenv("GLOBALBAN_LOLBIN_DATASET_PATH", str(cwd / "datasets" / "WinLOLBIN-GT-dataset"))
+            )
         self._records: list[tuple[set[str], DatasetReference]] = []
+        if not root.exists():
+            return
 
         # Ưu tiên các file sample processed CSV (tránh đọc file 10 triệu dòng > 50MB)
         candidates: list[Path] = []
@@ -195,8 +207,13 @@ class MitreAttackPreprocessor:
 
     source = "MITRE ATT&CK"
 
-    def __init__(self, root: Path, *, max_records: int = 1000) -> None:
+    def __init__(self, root: Path | None = None, *, max_records: int = 1000) -> None:
+        if root is None:
+            cwd = Path.cwd()
+            root = Path(os.getenv("GLOBALBAN_MITRE_PATH", str(cwd / "datasets")))
         self._records: list[tuple[set[str], DatasetReference]] = []
+        if not root.exists():
+            return
         candidates = [
             root / "attack_techniques.csv",
             root / "datasets" / "attack_techniques.csv",
@@ -240,35 +257,39 @@ class CombinedDatasetKnowledge:
 
     def __init__(
         self,
-        adgen: ADGenPreprocessor,
-        lolbin: WinLolbinPreprocessor,
+        adgen: ADGenPreprocessor | None = None,
+        lolbin: WinLolbinPreprocessor | None = None,
         mitre: MitreAttackPreprocessor | None = None,
     ) -> None:
-        self._adgen = adgen
-        self._lolbin = lolbin
+        self._adgen = adgen if adgen is not None else ADGenPreprocessor()
+        self._lolbin = lolbin if lolbin is not None else WinLolbinPreprocessor()
         self._mitre = mitre
 
     @classmethod
     def from_environment(cls) -> CombinedDatasetKnowledge:
-        cwd = Path.cwd()
-        adgen_root = Path(os.getenv("GLOBALBAN_ADGEN_PATH", str(cwd / "AD-GEN")))
-        lolbin_root = Path(
-            os.getenv("GLOBALBAN_LOLBIN_DATASET_PATH", str(cwd / "datasets" / "WinLOLBIN-GT-dataset"))
-        )
-        mitre_root = Path(os.getenv("GLOBALBAN_MITRE_PATH", str(cwd / "datasets")))
-        return cls(
-            ADGenPreprocessor(adgen_root),
-            WinLolbinPreprocessor(lolbin_root),
-            MitreAttackPreprocessor(mitre_root),
-        )
+        try:
+            cwd = Path.cwd()
+            adgen_root = Path(os.getenv("GLOBALBAN_ADGEN_PATH", str(cwd / "AD-GEN")))
+            lolbin_root = Path(
+                os.getenv("GLOBALBAN_LOLBIN_DATASET_PATH", str(cwd / "datasets" / "WinLOLBIN-GT-dataset"))
+            )
+            mitre_root = Path(os.getenv("GLOBALBAN_MITRE_PATH", str(cwd / "datasets")))
+            return cls(
+                ADGenPreprocessor(adgen_root),
+                WinLolbinPreprocessor(lolbin_root),
+                MitreAttackPreprocessor(mitre_root),
+            )
+        except Exception:
+            return cls(ADGenPreprocessor(), WinLolbinPreprocessor(), MitreAttackPreprocessor())
 
     def context_for(self, payload: dict[str, object], *, limit_per_source: int = 2) -> str:
         text = _payload_text(payload)
         sections: list[str] = []
-        sources = [
-            (ADGenPreprocessor.source, self._adgen.search(text, limit=limit_per_source)),
-            (WinLolbinPreprocessor.source, self._lolbin.search(text, limit=limit_per_source)),
-        ]
+        sources = []
+        if self._adgen is not None:
+            sources.append((ADGenPreprocessor.source, self._adgen.search(text, limit=limit_per_source)))
+        if self._lolbin is not None:
+            sources.append((WinLolbinPreprocessor.source, self._lolbin.search(text, limit=limit_per_source)))
         if self._mitre is not None:
             sources.append(
                 (MitreAttackPreprocessor.source, self._mitre.search(text, limit=limit_per_source))

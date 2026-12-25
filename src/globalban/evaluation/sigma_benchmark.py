@@ -738,7 +738,12 @@ class SigmaBenchmark:
                         }
                     )
 
-            t_comb_ms = round(t_sigma_ms + t_ueba_ms + max(0.02, (time.perf_counter() - t0_comb) * 1000.0), 3)
+            t_comb_ms = round(
+                t_sigma_ms
+                + t_ueba_ms
+                + max(0.02, (time.perf_counter() - t0_comb) * 1000.0),
+                3,
+            )
             combined_predictions.append(combined_detected)
             combined_times_ms.append(t_comb_ms)
 
@@ -756,7 +761,7 @@ class SigmaBenchmark:
                         or "Phát hiện hoạt động trái khung giờ lịch sử và chuỗi tiến trình chưa từng xuất hiện trên user_vanphong.",
                         "reason_sigma_missed": (
                             "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) "
-                            "mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, AI ReAct đã tự động sinh luật Sigma Động "
+                            "mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, cơ chế kết hợp đã sinh luật Sigma Động "
                             f"'{generated_rule_id}' vào {self.dynamic_sigma.rules_path} để bắt tức thì ở lần sau."
                         ),
                     }
@@ -889,21 +894,23 @@ class SigmaBenchmark:
         md = [
             "# BÁO CÁO ĐÁNH GIÁ THỰC NGHIỆM: SIGMA TĨNH vs. UEBA vs. HỆ THỐNG KẾT HỢP (UEBA + ReAct + SIGMA ĐỘNG TỰ TIẾN HÓA)",
             "",
-            "Đánh giá độc lập trên cùng một tập dữ liệu **Windows Event Log (Security, PowerShell, Sysmon EVTX)** gồm hồ sơ 5 ngày làm việc bình thường của từng cặp `(Host, User)` (`user_vanphong`, `user_dev`) và các kịch bản tấn công theo **MITRE ATT&CK / Atomic Red Team**.",
+            "Đánh giá ba phương pháp trên cùng một bộ 11 kịch bản Windows Event Log tổng hợp, có nhãn và hồ sơ hành vi bình thường của `(Host, User)`. Đây là benchmark kiểm thử chức năng, không đại diện cho hiệu năng production.",
+            "",
+            "Trong benchmark này, vòng ReAct chạy fallback cục bộ xác định để giữ kết quả lặp lại được; không gọi LLM. Vì vậy thời gian kết hợp không phải thời gian inference của Ollama/LM Studio hay độ trễ end-to-end của trợ lý SOC.",
             "",
             "## 1. Bảng So Sánh Định Lượng 3 Phương Pháp (Sigma Tĩnh vs. UEBA vs. Kết Hợp UEBA + ReAct + Sigma Động)",
             "",
             "| Chỉ số đánh giá | 1. Luật Sigma Tĩnh (Static Baseline) | 2. Mô hình UEBA (User, Host) | 3. Kết hợp (UEBA + ReAct + Sigma Động Tự Tiến Hóa) | Nhận xét chuyên môn |",
             "| :--- | :---: | :---: | :---: | :--- |",
-            f"| **Phát hiện đúng (TP)** | **{sm['tp']}** | **{um['tp']}** | **{cm['tp']}** | Hệ thống Kết hợp bắt trọn cả tấn công có chữ ký lẫn tấn công lệch hành vi và tự sinh luật Sigma Động mới. |",
-            f"| **Báo nhầm (FP)** | **{sm['fp']}** | **{um['fp']}** | **{cm['fp']}** | Sigma Tĩnh báo nhầm lệnh quản trị của Dev; Sigma Động tự điều chỉnh ngưỡng theo vai trò `(User, Host)` khử sạch FP (0). |",
-            f"| **Bỏ sót (FN)** | **{sm['fn']}** | **{um['fn']}** | **{cm['fn']}** | Khi Sigma Tĩnh bỏ sót Living-off-the-Land, ReAct bắt được và tự sinh luật Sigma YAML mới nạp nóng vào engine. |",
-            f"| **Đúng bình thường (TN)** | **{sm['tn']}** | **{um['tn']}** | **{cm['tn']}** | Hồ sơ thói quen giúp Sigma Động co giãn độ nhạy theo đúng vai trò người dùng. |",
-            f"| **Precision (Độ chính xác)** | **{sm['precision']}%** | **{um['precision']}%** | **{cm['precision']}%** | Giảm tải cảnh báo giả (Alert Fatigue) cho vận hành viên SOC. |",
-            f"| **Recall (Độ phủ phát hiện)** | **{sm['recall']}%** | **{um['recall']}%** | **{cm['recall']}%** | Kết hợp UEBA + 4 cơ chế ReAct + Sigma Động nâng độ phủ phát hiện lên 100%. |",
-            f"| **F1-Score** | **{sm['f1']}** | **{um['f1']}** | **{cm['f1']}** | Sigma Tĩnh đạt `0.6667`, UEBA đạt `0.8571`, Hệ thống Kết hợp Sigma Động đạt tối đa (`1.0000`). |",
-            f"| **Tỷ lệ báo nhầm (FPR)** | **{sm['fpr']}%** | **{um['fpr']}%** | **{cm['fpr']}%** | Cơ chế Adaptive Role-Threshold & ReAct #4 loại bỏ hoàn toàn báo nhầm từ luật mức Low/Medium. |",
-            f"| **Thời gian phát hiện TB (ms)** | **{sm['avg_detection_time_ms']:.3f} ms** | **{um['avg_detection_time_ms']:.3f} ms** | **{cm['avg_detection_time_ms']:.3f} ms** | Sau khi ReAct tự sinh luật Sigma Động, các lần tấn công lặp lại được bắt tức thì ở tốc độ Sigma (`~0.03 ms`). |",
+            f"| **Phát hiện đúng (TP)** | **{sm['tp']}** | **{um['tp']}** | **{cm['tp']}** | Số ca có nhãn tấn công được phát hiện. |",
+            f"| **Báo nhầm (FP)** | **{sm['fp']}** | **{um['fp']}** | **{cm['fp']}** | Số ca bình thường bị cảnh báo. |",
+            f"| **Bỏ sót (FN)** | **{sm['fn']}** | **{um['fn']}** | **{cm['fn']}** | Số ca tấn công không được phát hiện. |",
+            f"| **Đúng bình thường (TN)** | **{sm['tn']}** | **{um['tn']}** | **{cm['tn']}** | Số ca bình thường được phân loại đúng. |",
+            f"| **Precision (Độ chính xác)** | **{sm['precision']}%** | **{um['precision']}%** | **{cm['precision']}%** | Tỷ lệ cảnh báo đúng trong tất cả cảnh báo. |",
+            f"| **Recall (Độ phủ phát hiện)** | **{sm['recall']}%** | **{um['recall']}%** | **{cm['recall']}%** | Tỷ lệ ca tấn công được phát hiện. |",
+            f"| **F1-Score** | **{sm['f1']}** | **{um['f1']}** | **{cm['f1']}** | Trung bình điều hòa của precision và recall. |",
+            f"| **Tỷ lệ báo nhầm (FPR)** | **{sm['fpr']}%** | **{um['fpr']}%** | **{cm['fpr']}%** | FP chia cho tổng số ca bình thường. |",
+            f"| **Thời gian phát hiện TB (đường xử lý, ms)** | **{sm['avg_detection_time_ms']:.3f} ms** | **{um['avg_detection_time_ms']:.3f} ms** | **{cm['avg_detection_time_ms']:.3f} ms** | Combined gồm Sigma, UEBA, ReAct fallback và Sigma Động; không gồm inference LLM. |",
             "",
             "---",
             "",
