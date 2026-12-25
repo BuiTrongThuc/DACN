@@ -8,10 +8,16 @@ version = "0.1.0"
 description = "Explainable Windows behavior anomaly detection"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["PyYAML>=6.0"]
+dependencies = [
+    "PyYAML>=6.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "pywebview>=5.0",
+    "pywinstyles>=1.8",
+]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "httpx>=0.27"]
 
 [project.scripts]
 globalban = "globalban.main:main"
@@ -28,6 +34,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "globalban.ai" = ["prompt.txt"]
+"globalban.web" = ["static/*", "static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
