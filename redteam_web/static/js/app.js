@@ -4,7 +4,6 @@ import { renderAttackCommand, renderLogLines } from "./views/attack_command.js";
 import { renderAtomicHandoff } from "./views/atomic_handoff.js";
 import { renderBridgeSettings } from "./views/bridge_settings.js";
 import { renderMitreMatrix } from "./views/mitre_matrix.js";
-import { renderPurpleBenchmark } from "./views/purple_benchmark.js";
 import { renderXmlLab } from "./views/xml_lab.js";
 
 const state = {
@@ -168,8 +167,6 @@ async function renderCurrentView() {
       renderAttackCommand(viewContainer, ctx);
     } else if (state.route === "matrix") {
       await renderMitreMatrix(viewContainer, ctx);
-    } else if (state.route === "benchmark") {
-      await renderPurpleBenchmark(viewContainer, ctx);
     } else if (state.route === "xmllab") {
       await renderXmlLab(viewContainer, ctx);
     } else if (state.route === "atomic") {
@@ -318,9 +315,7 @@ async function bootstrap() {
       }
       if (type === "evaluation_done") {
         state.evalSummary = payload.data;
-        refreshOverview().then(() => {
-          if (state.route === "benchmark") renderCurrentView();
-        }).catch(() => {});
+        refreshOverview().catch(() => {});
       }
     },
     (connected) => {

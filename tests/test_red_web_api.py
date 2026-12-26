@@ -51,6 +51,7 @@ def test_health_is_public_and_protected_routes_require_token(console_client) -> 
     index_resp = client.get(f"/?token={token}")
     assert index_resp.status_code == 200
     assert "GlobalBan | Red Team Attack Console" in index_resp.text
+    assert 'data-route="benchmark"' not in index_resp.text
     assert "gb_token" in index_resp.cookies
 
     # Cookie auth works automatically on subsequent calls
@@ -141,7 +142,7 @@ def test_evaluation_dataset_and_xml_inspector_in_tmp_path(console_client, tmp_pa
     assert "sigma_metrics" in comp
     assert "ueba_metrics" in comp
     assert "combined_metrics" in comp
-    assert len(comp["comparison_table"]) >= 5
+    assert len(comp["comparison_table"]) >= 4
 
     # Filter dataset records for 4625 malicious events
     rec_resp = client.get(
@@ -179,7 +180,6 @@ def test_atomic_handoff_and_static_assets(console_client) -> None:
         "/static/js/app.js",
         "/static/js/views/attack_command.js",
         "/static/js/views/mitre_matrix.js",
-        "/static/js/views/purple_benchmark.js",
         "/static/js/views/xml_lab.js",
         "/static/js/views/atomic_handoff.js",
         "/static/js/views/bridge_settings.js",

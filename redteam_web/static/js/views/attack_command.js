@@ -72,10 +72,10 @@ export function renderAttackCommand(root, ctx) {
       <div class="kpi-card">
         <div class="kpi-top">
           <span class="kpi-label">${esc(t(lang, "kpi_recall"))}</span>
-          <span class="badge badge-done">UEBA + SIGMA</span>
+          <span class="badge badge-done">BLUE TEAM</span>
         </div>
         <div class="kpi-val text-emerald mono">${esc(recallStr)}</div>
-        <div class="kpi-sub">${overview?.evaluation_summary ? `F1 ${(overview.evaluation_summary.metrics.f1_score * 100).toFixed(1)}% · FPR ${(overview.evaluation_summary.metrics.false_positive_rate * 100).toFixed(2)}%` : "Unified Benchmark Ready"}</div>
+        <div class="kpi-sub">${lang === "en" ? "Benchmark & scoring moved to Blue Team" : "Chấm điểm Benchmark nằm ở Blue Team"}</div>
         ${renderSparkline(recallSeries, "#10B981")}
       </div>
 

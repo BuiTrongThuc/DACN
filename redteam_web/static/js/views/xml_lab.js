@@ -114,7 +114,7 @@ export async function renderXmlLab(root, ctx) {
         fp_noise_count: Number(root.querySelector("#gen-fp").value || 20),
         seed: Number(root.querySelector("#gen-seed").value || 42),
       };
-      toast("Đang sinh dataset XML & chấm điểm...", "warn");
+      toast("Đang sinh dataset XML...", "warn");
       ctx.evalSummary = await api("/api/dataset/generate", { method: "POST", body: JSON.stringify(payload) });
       toast("Đã sinh xong dataset mới!", "success");
       await ctx.refreshOverview();
