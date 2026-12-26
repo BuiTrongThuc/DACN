@@ -25,7 +25,7 @@
       "recall": 62.5,
       "f1": 0.6667,
       "fpr": 66.67,
-      "avg_detection_time_ms": 0.053
+      "avg_detection_time_ms": 0.06
     },
     "ueba": {
       "tp": 6,
@@ -36,7 +36,7 @@
       "recall": 75.0,
       "f1": 0.8571,
       "fpr": 0.0,
-      "avg_detection_time_ms": 0.117
+      "avg_detection_time_ms": 0.607
     },
     "combined_sigma_ueba": {
       "tp": 8,
@@ -47,7 +47,7 @@
       "recall": 100.0,
       "f1": 1.0,
       "fpr": 0.0,
-      "avg_detection_time_ms": 12.351
+      "avg_detection_time_ms": 67.145
     }
   },
   "self_evolving_dynamic_sigma": {
@@ -73,7 +73,7 @@
           "robocopy.exe"
         ],
         "hot_reload_verified": true,
-        "subsequent_match_time_ms": 0.201,
+        "subsequent_match_time_ms": 0.304,
         "yaml_file": "rules\\dynamic_sigma_generated.yml"
       },
       {
@@ -94,7 +94,7 @@
           "-split"
         ],
         "hot_reload_verified": true,
-        "subsequent_match_time_ms": 0.071,
+        "subsequent_match_time_ms": 0.171,
         "yaml_file": "rules\\dynamic_sigma_generated.yml"
       },
       {
@@ -116,7 +116,7 @@
           "c:\\users\\public"
         ],
         "hot_reload_verified": true,
-        "subsequent_match_time_ms": 0.264,
+        "subsequent_match_time_ms": 0.352,
         "yaml_file": "rules\\dynamic_sigma_generated.yml"
       }
     ]
@@ -134,7 +134,7 @@
         ],
         "auto_generated_sigma_rule": "sigma-dyn-auto-case-07-attack-lotl-offhours-staging",
         "reason_ueba_caught": "Hoạt động trái khung giờ lịch sử (02:15 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Gom và nén dữ liệu vào thư mục tạm (Data Staging / Collection); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.65 bits/char ≥ 4.35); Gom và nén dữ liệu vào thư mục tạm (Data Staging / Collection); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.37 bits/char ≥ 4.35); Tiến trình mới chưa từng có trong lịch sử user văn phòng: robocopy.exe, tar.exe; Chuỗi tiến trình bất thường: wmiprvse.exe -> tar.exe, wmiprvse.exe -> robocopy.exe",
-        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, AI ReAct đã tự động sinh luật Sigma Động 'sigma-dyn-auto-case-07-attack-lotl-offhours-staging' vào rules\\dynamic_sigma_generated.yml để bắt tức thì ở lần sau."
+        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, cơ chế kết hợp đã sinh luật Sigma Động 'sigma-dyn-auto-case-07-attack-lotl-offhours-staging' vào rules\\dynamic_sigma_generated.yml để bắt tức thì ở lần sau."
       },
       {
         "case_id": "case-08-attack-greyzone-in-hours-certutil-lolbin",
@@ -147,7 +147,7 @@
         ],
         "auto_generated_sigma_rule": "sigma-dyn-auto-case-08-attack-greyzone-in-hours-certutil-lolbin",
         "reason_ueba_caught": "Hoạt động trái khung giờ lịch sử (15:30 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Tải tệp từ bên ngoài qua công cụ hệ thống LOLBin (certutil / urlcache); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.63 bits/char ≥ 4.35); Tiến trình mới chưa từng có trong lịch sử user văn phòng: certutil.exe; Chuỗi tiến trình bất thường: cmd.exe -> certutil.exe",
-        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, AI ReAct đã tự động sinh luật Sigma Động 'sigma-dyn-auto-case-08-attack-greyzone-in-hours-certutil-lolbin' vào rules\\dynamic_sigma_generated.yml để bắt tức thì ở lần sau."
+        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, cơ chế kết hợp đã sinh luật Sigma Động 'sigma-dyn-auto-case-08-attack-greyzone-in-hours-certutil-lolbin' vào rules\\dynamic_sigma_generated.yml để bắt tức thì ở lần sau."
       },
       {
         "case_id": "case-09-attack-killchain-discovery-to-registry-run",
@@ -160,7 +160,7 @@
         ],
         "auto_generated_sigma_rule": "sigma-dyn-auto-case-09-attack-killchain-discovery-to-registry-run",
         "reason_ueba_caught": "Hoạt động trái khung giờ lịch sử (01:40 ngoài giờ chuẩn 08:00–17:00 của user user_vanphong); Cài đặt khóa khởi động cùng Windows (Registry Run Key Persistence); Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.92 bits/char ≥ 4.35); Tiến trình mới chưa từng có trong lịch sử user văn phòng: reg.exe; Chuỗi tiến trình bất thường: cmd.exe -> reg.exe",
-        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, AI ReAct đã tự động sinh luật Sigma Động 'sigma-dyn-auto-case-09-attack-killchain-discovery-to-registry-run' vào rules\\dynamic_sigma_generated.yml để bắt tức thì ở lần sau."
+        "reason_sigma_missed": "Kẻ tấn công chỉ sử dụng công cụ hợp sẵn của Windows (robocopy, tar, certutil, reg) mà không khớp bộ chữ ký tĩnh đang bật của Sigma. Sau khi bắt được, cơ chế kết hợp đã sinh luật Sigma Động 'sigma-dyn-auto-case-09-attack-killchain-discovery-to-registry-run' vào rules\\dynamic_sigma_generated.yml để bắt tức thì ở lần sau."
       }
     ],
     "sigma_caught_ueba_missed": [
@@ -237,11 +237,11 @@
       "ueba_score": 0,
       "ueba_result": "NORMAL",
       "ueba_status": "TN",
-      "ueba_time_ms": 0.288,
+      "ueba_time_ms": 0.115,
       "combined_score": 0,
       "combined_result": "NORMAL",
       "combined_status": "TN",
-      "combined_time_ms": 11.735,
+      "combined_time_ms": 14.41,
       "react_verdict_type": "CONFIRMED_BENIGN",
       "react_patterns": [
         "multi_model_consensus_judge"
@@ -257,15 +257,15 @@
       "expected": "BENIGN",
       "sigma_result": "ALERT",
       "sigma_status": "FP",
-      "sigma_time_ms": 0.082,
+      "sigma_time_ms": 0.05,
       "ueba_score": 25,
       "ueba_result": "NORMAL",
       "ueba_status": "TN",
-      "ueba_time_ms": 0.127,
+      "ueba_time_ms": 0.096,
       "combined_score": 20,
       "combined_result": "NORMAL",
       "combined_status": "TN",
-      "combined_time_ms": 8.612,
+      "combined_time_ms": 62.588,
       "react_verdict_type": "CONFIRMED_BENIGN",
       "react_patterns": [
         "multi_model_consensus_judge"
@@ -281,15 +281,15 @@
       "expected": "BENIGN",
       "sigma_result": "ALERT",
       "sigma_status": "FP",
-      "sigma_time_ms": 0.05,
+      "sigma_time_ms": 0.159,
       "ueba_score": 0,
       "ueba_result": "NORMAL",
       "ueba_status": "TN",
-      "ueba_time_ms": 0.08,
+      "ueba_time_ms": 0.245,
       "combined_score": 0,
       "combined_result": "NORMAL",
       "combined_status": "TN",
-      "combined_time_ms": 8.25,
+      "combined_time_ms": 62.388,
       "react_verdict_type": "FALSE_POSITIVE_SUPPRESSED",
       "react_patterns": [
         "sigma_vs_ueba_arbitration_suppress_fp",
@@ -310,11 +310,11 @@
       "ueba_score": 100,
       "ueba_result": "ANOMALY",
       "ueba_status": "TP",
-      "ueba_time_ms": 0.082,
+      "ueba_time_ms": 0.118,
       "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 9.156,
+      "combined_time_ms": 70.609,
       "react_verdict_type": "CONFIRMED_ANOMALY",
       "react_patterns": [
         "skill:process_lineage_forensics",
@@ -335,11 +335,11 @@
       "ueba_score": 100,
       "ueba_result": "ANOMALY",
       "ueba_status": "TP",
-      "ueba_time_ms": 0.087,
+      "ueba_time_ms": 1.92,
       "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 7.55,
+      "combined_time_ms": 61.404,
       "react_verdict_type": "KILL_CHAIN_DETECTED",
       "react_patterns": [
         "multi_stage_kill_chain",
@@ -356,15 +356,15 @@
       "expected": "MALICIOUS",
       "sigma_result": "ALERT",
       "sigma_status": "TP",
-      "sigma_time_ms": 0.05,
+      "sigma_time_ms": 0.051,
       "ueba_score": 100,
       "ueba_result": "ANOMALY",
       "ueba_status": "TP",
-      "ueba_time_ms": 0.08,
+      "ueba_time_ms": 1.192,
       "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 8.439,
+      "combined_time_ms": 72.526,
       "react_verdict_type": "KILL_CHAIN_DETECTED",
       "react_patterns": [
         "cross_channel_correlation",
@@ -386,11 +386,11 @@
       "ueba_score": 100,
       "ueba_result": "ANOMALY",
       "ueba_status": "TP",
-      "ueba_time_ms": 0.12,
+      "ueba_time_ms": 0.189,
       "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 17.931,
+      "combined_time_ms": 119.377,
       "react_verdict_type": "CONFIRMED_ANOMALY",
       "react_patterns": [
         "skill:process_lineage_forensics",
@@ -411,11 +411,11 @@
       "ueba_score": 100,
       "ueba_result": "ANOMALY",
       "ueba_status": "TP",
-      "ueba_time_ms": 0.136,
+      "ueba_time_ms": 0.122,
       "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 25.75,
+      "combined_time_ms": 69.289,
       "react_verdict_type": "KILL_CHAIN_DETECTED",
       "react_patterns": [
         "multi_stage_kill_chain",
@@ -436,11 +436,11 @@
       "ueba_score": 100,
       "ueba_result": "ANOMALY",
       "ueba_status": "TP",
-      "ueba_time_ms": 0.129,
+      "ueba_time_ms": 2.349,
       "combined_score": 100,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 20.602,
+      "combined_time_ms": 92.089,
       "react_verdict_type": "KILL_CHAIN_DETECTED",
       "react_patterns": [
         "multi_stage_kill_chain",
@@ -461,11 +461,11 @@
       "ueba_score": 25,
       "ueba_result": "NORMAL",
       "ueba_status": "FN",
-      "ueba_time_ms": 0.08,
+      "ueba_time_ms": 0.239,
       "combined_score": 90,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 8.331,
+      "combined_time_ms": 47.433,
       "react_verdict_type": "SIGMA_CRITICAL_CONFIRMED",
       "react_patterns": [
         "sigma_vs_ueba_arbitration_promote_critical_sigma",
@@ -486,11 +486,11 @@
       "ueba_score": 20,
       "ueba_result": "NORMAL",
       "ueba_status": "FN",
-      "ueba_time_ms": 0.08,
+      "ueba_time_ms": 0.097,
       "combined_score": 90,
       "combined_result": "DETECTED",
       "combined_status": "TP",
-      "combined_time_ms": 9.501,
+      "combined_time_ms": 66.484,
       "react_verdict_type": "SIGMA_CRITICAL_CONFIRMED",
       "react_patterns": [
         "sigma_vs_ueba_arbitration_promote_critical_sigma",
@@ -500,5 +500,187 @@
       "sigma_details": "sigma-win-lsass-credential-dump-rundll32",
       "ueba_details": "Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.75 bits/char ≥ 4.35)"
     }
-  ]
+  ],
+  "real_f1": 0.4,
+  "real_handoff_evaluation": {
+    "source_file": "data\\atomic\\cases.jsonl",
+    "cases": 4,
+    "malicious_cases": 1,
+    "benign_cases": 3,
+    "total_events": 117,
+    "real_f1": 0.4,
+    "methods": {
+      "sigma": {
+        "tp": 1,
+        "fp": 3,
+        "fn": 0,
+        "tn": 0,
+        "precision": 25.0,
+        "recall": 100.0,
+        "f1": 0.4,
+        "fpr": 100.0,
+        "avg_detection_time_ms": 0.252
+      },
+      "ueba": {
+        "tp": 1,
+        "fp": 2,
+        "fn": 0,
+        "tn": 1,
+        "precision": 33.33,
+        "recall": 100.0,
+        "f1": 0.5,
+        "fpr": 66.67,
+        "avg_detection_time_ms": 1.548
+      },
+      "combined_sigma_ueba": {
+        "tp": 1,
+        "fp": 3,
+        "fn": 0,
+        "tn": 0,
+        "precision": 25.0,
+        "recall": 100.0,
+        "f1": 0.4,
+        "fpr": 100.0,
+        "avg_detection_time_ms": 77.432
+      }
+    },
+    "sequence_correlator": {
+      "cases": 4,
+      "metrics": {
+        "true_positive": 1,
+        "false_positive": 3,
+        "false_negative": 0,
+        "true_negative": 0,
+        "precision": 0.25,
+        "recall": 1.0,
+        "f1": 0.4,
+        "false_positive_rate": 1.0,
+        "avg_detection_time_ms": 0.0
+      },
+      "predictions": [
+        {
+          "case_id": "baseline-day-01",
+          "expected_detected": false,
+          "predicted_detected": true,
+          "max_score": 80
+        },
+        {
+          "case_id": "atomic-T1059-001-test-01",
+          "expected_detected": true,
+          "predicted_detected": true,
+          "max_score": 100
+        },
+        {
+          "case_id": "baseline-day-02",
+          "expected_detected": false,
+          "predicted_detected": true,
+          "max_score": 80
+        },
+        {
+          "case_id": "baseline-day-03",
+          "expected_detected": false,
+          "predicted_detected": true,
+          "max_score": 100
+        }
+      ]
+    },
+    "case_by_case": [
+      {
+        "case_id": "baseline-day-01",
+        "technique_id": "BASELINE",
+        "name": "Routine",
+        "expected": "BENIGN",
+        "sigma_result": "ALERT",
+        "sigma_status": "FP",
+        "sigma_time_ms": 0.267,
+        "ueba_score": 65,
+        "ueba_result": "ANOMALY",
+        "ueba_status": "FP",
+        "ueba_time_ms": 0.963,
+        "combined_score": 65,
+        "combined_result": "DETECTED",
+        "combined_status": "FP",
+        "combined_time_ms": 45.956,
+        "react_verdict_type": "CONFIRMED_ANOMALY",
+        "react_patterns": [
+          "multi_model_consensus_judge"
+        ],
+        "dynamic_sigma_evolved_rule": "",
+        "sigma_details": "sigma-win-powershell-process-enumeration",
+        "ueba_details": "Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=4.44 bits/char ≥ 4.35)"
+      },
+      {
+        "case_id": "atomic-T1059-001-test-01",
+        "technique_id": "T1059.001",
+        "name": "Atomic T1059.001 Test 1 - PowerShell EncodedCommand Execution",
+        "expected": "MALICIOUS",
+        "sigma_result": "ALERT",
+        "sigma_status": "TP",
+        "sigma_time_ms": 0.383,
+        "ueba_score": 100,
+        "ueba_result": "ANOMALY",
+        "ueba_status": "TP",
+        "ueba_time_ms": 4.101,
+        "combined_score": 100,
+        "combined_result": "DETECTED",
+        "combined_status": "TP",
+        "combined_time_ms": 134.713,
+        "react_verdict_type": "CONFIRMED_ANOMALY",
+        "react_patterns": [
+          "multi_model_consensus_judge"
+        ],
+        "dynamic_sigma_evolved_rule": "",
+        "sigma_details": "sigma-win-powershell-process-enumeration, sigma-win-powershell-encoded-cmd",
+        "ueba_details": "Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=5.17 bits/char ≥ 4.35)"
+      },
+      {
+        "case_id": "baseline-day-02",
+        "technique_id": "BASELINE",
+        "name": "Routine",
+        "expected": "BENIGN",
+        "sigma_result": "ALERT",
+        "sigma_status": "FP",
+        "sigma_time_ms": 0.052,
+        "ueba_score": 20,
+        "ueba_result": "NORMAL",
+        "ueba_status": "TN",
+        "ueba_time_ms": 0.163,
+        "combined_score": 65,
+        "combined_result": "DETECTED",
+        "combined_status": "FP",
+        "combined_time_ms": 24.533,
+        "react_verdict_type": "CONFIRMED_BENIGN",
+        "react_patterns": [
+          "multi_model_consensus_judge"
+        ],
+        "dynamic_sigma_evolved_rule": "",
+        "sigma_details": "sigma-win-powershell-process-enumeration",
+        "ueba_details": "Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=5.17 bits/char ≥ 4.35)"
+      },
+      {
+        "case_id": "baseline-day-03",
+        "technique_id": "BASELINE",
+        "name": "Routine",
+        "expected": "BENIGN",
+        "sigma_result": "ALERT",
+        "sigma_status": "FP",
+        "sigma_time_ms": 0.304,
+        "ueba_score": 100,
+        "ueba_result": "ANOMALY",
+        "ueba_status": "FP",
+        "ueba_time_ms": 0.966,
+        "combined_score": 100,
+        "combined_result": "DETECTED",
+        "combined_status": "FP",
+        "combined_time_ms": 104.527,
+        "react_verdict_type": "CONFIRMED_ANOMALY",
+        "react_patterns": [
+          "multi_model_consensus_judge"
+        ],
+        "dynamic_sigma_evolved_rule": "",
+        "sigma_details": "sigma-win-powershell-process-enumeration",
+        "ueba_details": "Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H=5.17 bits/char ≥ 4.35)"
+      }
+    ]
+  }
 }

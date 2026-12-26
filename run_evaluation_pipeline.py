@@ -29,10 +29,12 @@ from globalban.agent.tools import build_investigative_registry
 from globalban.ai.client import AIClient, resolve_local_base_url, resolve_local_model
 from globalban.ai.dataset_context import CombinedDatasetKnowledge
 from globalban.ai_agent.explainer_agent import ExplainerAgent
+from globalban.baseline.entity_profiler import EntityProfiler
 from globalban.config import load_config
 from globalban.detection.baseline import BehaviorBaseline
 from globalban.detection.sequence import RiskCandidate, SequenceCorrelator
 from globalban.detector.ueba_scorer import UEBAScorer
+from globalban.evaluation.protocol import evaluate_cases, load_labeled_cases
 from globalban.evaluation.sigma_benchmark import SigmaBenchmark, build_standard_benchmark_suite
 from globalban.ingestion.evtx import read_evtx_events
 from globalban.ingestion.parser import parse_windows_security_event
@@ -107,13 +109,85 @@ def main() -> None:
 
     correlator = SequenceCorrelator(window_seconds=300, baseline=baseline)
 
-    # 2. Đọc log kiểm thử thực tế từ data/atomic (nếu có)
+    # 2. Đọc log kiểm thử thực tế từ data/atomic (ưu tiên gói bàn giao data/atomic/cases.jsonl)
     print(f"\n[2/5] Đang đọc dữ liệu log Windows EVTX từ: {atomic_dir} ...")
     atomic_events = []
     hosts_seen: Counter[str] = Counter()
     users_seen: Counter[str] = Counter()
+    real_handoff_eval: dict[str, object] | None = None
 
-    if atomic_dir.exists():
+    cases_jsonl_path = atomic_dir / "cases.jsonl"
+    if cases_jsonl_path.is_file():
+        print(f"   -> Phát hiện gói bàn giao Red Team: {cases_jsonl_path}")
+        try:
+            raw_cases: list[dict[str, object]] = []
+            raw_case_events: dict[str, list[dict[str, object]]] = {}
+            for line in cases_jsonl_path.read_text(encoding="utf-8-sig").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                rec = json.loads(line)
+                cid = str(rec["case_id"])
+                raw_cases.append(rec)
+                raw_case_events[cid] = list(rec.get("events") or [])
+
+            labeled_cases = load_labeled_cases(cases_jsonl_path)
+            seq_report = evaluate_cases(labeled_cases)
+            for lcase in labeled_cases:
+                for ev in lcase.events:
+                    atomic_events.append(ev)
+                    if ev.host:
+                        hosts_seen[ev.host] += 1
+                    if ev.username:
+                        users_seen[ev.username] += 1
+
+            real_profiler = EntityProfiler()
+            for rc in raw_cases:
+                if not bool(rc.get("is_malicious", rc.get("expected_detected", False))):
+                    for rev in raw_case_events.get(str(rc["case_id"]), []):
+                        real_profiler.fit_event(rev)
+
+            real_ueba = UEBAScorer(profiler=real_profiler, threshold=60)
+            real_bench = SigmaBenchmark(
+                profiler=real_profiler,
+                ueba_scorer=real_ueba,
+                explainer=ExplainerAgent(),
+            )
+            real_results = real_bench.run_benchmark(raw_cases, raw_case_events)
+            r_sm = real_results["sigma_metrics"]
+            r_um = real_results["ueba_metrics"]
+            r_cm = real_results["combined_metrics"]
+            real_handoff_eval = {
+                "source_file": str(cases_jsonl_path),
+                "cases": real_results["total_cases"],
+                "malicious_cases": real_results["malicious_cases"],
+                "benign_cases": real_results["benign_cases"],
+                "total_events": len(atomic_events),
+                "real_f1": r_cm["f1"],
+                "methods": {
+                    "sigma": r_sm,
+                    "ueba": r_um,
+                    "combined_sigma_ueba": r_cm,
+                },
+                "sequence_correlator": seq_report.to_dict(),
+                "case_by_case": real_results["comparison_table"],
+            }
+            print(
+                f"   -> Đã chấm điểm REAL DATA ({real_results['total_cases']} cases, {len(atomic_events)} events từ cases.jsonl):"
+            )
+            print(
+                f"      • Sigma Real F1    : {r_sm['f1']:.4f} (TP={r_sm['tp']}, FP={r_sm['fp']}, FN={r_sm['fn']})"
+            )
+            print(
+                f"      • UEBA Real F1     : {r_um['f1']:.4f} (TP={r_um['tp']}, FP={r_um['fp']}, FN={r_um['fn']})"
+            )
+            print(
+                f"      • Combined Real F1 : {r_cm['f1']:.4f} (TP={r_cm['tp']}, FP={r_cm['fp']}, FN={r_cm['fn']})"
+            )
+        except Exception as exc:
+            print(f"   [CẢNH BÁO] Không thể chấm điểm {cases_jsonl_path}: {exc}")
+
+    if atomic_dir.exists() and not atomic_events:
         evtx_files = sorted(atomic_dir.glob("*.evtx"))
         MAX_EVENTS_PER_FILE = 2000
         for p in evtx_files:
@@ -221,6 +295,8 @@ def main() -> None:
             "sigma_false_positives_suppressed": bench_results["sigma_false_positives_suppressed"],
         },
         "case_by_case": bench_results["comparison_table"],
+        "real_f1": real_handoff_eval["real_f1"] if real_handoff_eval else None,
+        "real_handoff_evaluation": real_handoff_eval,
     }
     report_json_path.write_text(
         json.dumps(full_eval_payload, indent=2, ensure_ascii=False) + "\n",
