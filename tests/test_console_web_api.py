@@ -266,3 +266,34 @@ def test_app_main_reexecs_repo_venv_when_web_deps_missing(monkeypatch, tmp_path:
 
     assert called["cmd"] == [str(fake_venv), "-m", "globalban.app", "--web-only", "--port", "8770"]
     assert called["reexec"] == "1"
+
+
+def test_benchmark_summary_run_and_sidebar_nav(tmp_path: Path) -> None:
+    service = _make_service(tmp_path)
+    try:
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+
+        index_resp = client.get("/?token=tok")
+        assert index_resp.status_code == 200
+        assert 'data-route="benchmark"' in index_resp.text
+
+        summary_resp = client.get("/api/benchmark", headers={"X-GlobalBan-Token": "tok"})
+        assert summary_resp.status_code == 200
+        summary = summary_resp.json()
+        assert "methods" in summary
+        assert "combined_sigma_ueba" in summary["methods"]
+        assert len(summary["case_by_case"]) >= 11
+
+        run_resp = client.post("/api/benchmark/run", headers={"X-GlobalBan-Token": "tok"})
+        assert run_resp.status_code == 200
+        run_data = run_resp.json()
+        assert run_data["methods"]["combined_sigma_ueba"]["f1"] == 1.0
+        assert (tmp_path / "evaluation-report.json").is_file()
+        assert (tmp_path / "docs" / "COMPARISON_SIGMA_UEBA_COMBINED.md").is_file()
+        assert (tmp_path / "rules" / "dynamic_sigma_generated.yml").is_file()
+
+        snap = client.get("/api/overview", headers={"X-GlobalBan-Token": "tok"}).json()
+        assert snap["kpis"]["benchmark_f1"] == 1.0
+    finally:
+        service.shutdown()

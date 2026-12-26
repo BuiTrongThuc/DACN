@@ -8,6 +8,7 @@ import {
   renderPrevention,
   renderAudit,
   renderTelemetry,
+  renderBenchmark,
   renderSettings,
   openAiQuickModal,
 } from "./views.js";
@@ -16,6 +17,7 @@ const ROUTE_TITLES = {
   overview: "nav_overview",
   triage: "nav_triage",
   copilot: "nav_copilot",
+  benchmark: "nav_benchmark",
   prevention: "nav_prevention",
   audit: "nav_audit",
   telemetry: "nav_telemetry",
@@ -29,6 +31,8 @@ const state = {
   preventionData: null,
   auditData: null,
   telemetryData: null,
+  benchmarkData: null,
+  benchmarkDataset: "standard",
   proxyData: null,
   overviewLogFilter: "",
   overviewLogCollapsed: false,
@@ -155,6 +159,9 @@ function renderActiveView() {
     case "telemetry":
       renderTelemetry(viewport, state, actions);
       break;
+    case "benchmark":
+      renderBenchmark(viewport, state, actions);
+      break;
     case "settings":
       renderSettings(viewport, state, actions);
       break;
@@ -196,6 +203,8 @@ async function loadRouteData(route) {
       state.auditData = await api.getAudit(300);
     } else if (route === "telemetry") {
       state.telemetryData = await api.getTelemetry();
+    } else if (route === "benchmark") {
+      state.benchmarkData = await api.getBenchmark();
     } else if (route === "settings") {
       state.proxyData = await api.getProxy();
     }
@@ -339,6 +348,18 @@ const actions = {
   async refreshTelemetry() {
     state.telemetryData = await api.getTelemetry();
     renderActiveView();
+  },
+  async runBenchmark() {
+    try {
+      showToast("Đang chạy Benchmark (Sigma vs UEBA vs Combined + ReAct)...", "warn");
+      state.benchmarkData = await api.runBenchmark();
+      state.snapshot = await api.getOverview();
+      const f1 = state.benchmarkData?.methods?.combined_sigma_ueba?.f1;
+      showToast(`Hoàn tất chấm điểm Blue Benchmark (F1=${f1 ?? "—"})`, "ok");
+      renderActiveView();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
   },
   async setConfigPath(path) {
     try {

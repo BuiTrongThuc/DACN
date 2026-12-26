@@ -247,6 +247,14 @@ def create_web_app(
     def telemetry_data() -> dict[str, Any]:
         return service.get_telemetry_data()
 
+    @app.get("/api/benchmark", dependencies=[Depends(verify_api_token)])
+    def benchmark_summary() -> dict[str, Any]:
+        return service.get_benchmark_summary()
+
+    @app.post("/api/benchmark/run", dependencies=[Depends(verify_api_token)])
+    async def benchmark_run() -> dict[str, Any]:
+        return await asyncio.to_thread(service.run_benchmark)
+
     @app.get("/api/proxy", dependencies=[Depends(verify_api_token)])
     def proxy_status() -> dict[str, Any]:
         return service.get_proxy_status()

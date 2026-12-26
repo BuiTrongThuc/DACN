@@ -1,5 +1,5 @@
 import { esc, openDrawer, openModal, closeModal, showToast } from "./drawer.js";
-import { renderSparkline, renderHorizontalBars } from "./charts.js";
+import { renderSparkline, renderHorizontalBars, renderConfusionMatrixSvg, renderBenchmarkBarSvg } from "./charts.js";
 import { t, getLang } from "./i18n.js";
 
 function severityPill(sev, score) {
@@ -57,10 +57,16 @@ export function renderOverview(container, state, actions) {
   const logQuery = (state.overviewLogFilter || "").toLowerCase();
   const filteredLogs = logQuery ? logs.filter((l) => String(l.text || "").toLowerCase().includes(logQuery)) : logs;
 
-  const f1Txt = kpis.benchmark_f1 != null ? `${(Number(kpis.benchmark_f1) * 100).toFixed(1)}%` : "—";
-  const precTxt = kpis.benchmark_precision != null ? `${(Number(kpis.benchmark_precision) * 100).toFixed(1)}%` : "—";
-  const recTxt = kpis.benchmark_recall != null ? `${(Number(kpis.benchmark_recall) * 100).toFixed(1)}%` : "—";
-  const fprTxt = kpis.benchmark_fpr != null ? `${(Number(kpis.benchmark_fpr) * 100).toFixed(1)}%` : "—";
+  const fmtMetricPct = (v, isRatio = false) => {
+    if (v == null) return "—";
+    const num = Number(v);
+    const pct = isRatio ? (num <= 1 ? num * 100 : num) : (num > 0 && num < 1 ? num * 100 : num);
+    return `${pct.toFixed(1)}%`;
+  };
+  const f1Txt = fmtMetricPct(kpis.benchmark_f1, true);
+  const precTxt = fmtMetricPct(kpis.benchmark_precision, false);
+  const recTxt = fmtMetricPct(kpis.benchmark_recall, false);
+  const fprTxt = fmtMetricPct(kpis.benchmark_fpr, false);
 
   container.innerHTML = `
     <div class="gb-page-head">
@@ -142,7 +148,7 @@ export function renderOverview(container, state, actions) {
       <section class="gb-card">
         <div class="gb-card-header">
           <span class="gb-card-title">${esc(t("mitre_title"))}</span>
-          <span class="gb-pill gb-pill-info mono">F1 ${esc(f1Txt)} · P ${esc(precTxt)} · R ${esc(recTxt)} · FPR ${esc(fprTxt)}</span>
+          <button class="gb-pill gb-pill-info mono" id="ov-open-benchmark" type="button" title="Mở Purple Benchmark">F1 ${esc(f1Txt)} · P ${esc(precTxt)} · R ${esc(recTxt)} · FPR ${esc(fprTxt)} ↗</button>
         </div>
         <div class="gb-mitre-grid">
           ${
@@ -236,6 +242,7 @@ export function renderOverview(container, state, actions) {
   `;
 
   container.querySelector("#ov-open-triage")?.addEventListener("click", () => actions.navigate("triage"));
+  container.querySelector("#ov-open-benchmark")?.addEventListener("click", () => actions.navigate("benchmark"));
   container.querySelectorAll("[data-stage-route]").forEach((btn) => {
     const route = btn.getAttribute("data-stage-route");
     if (route) btn.addEventListener("click", () => actions.navigate(route));
@@ -1002,6 +1009,286 @@ export function renderTelemetry(container, state, actions) {
   `;
 
   container.querySelector("#tl-refresh")?.addEventListener("click", () => actions.refreshTelemetry());
+}
+
+/* ==========================================================================
+   6B. PURPLE BENCHMARK (SIGMA vs UEBA vs COMBINED + REACT)
+   ========================================================================== */
+export function renderBenchmark(container, state, actions) {
+  const data = state.benchmarkData;
+  if (!data) {
+    container.innerHTML = `<div class="gb-loading-state"><div class="gb-spinner"></div><span>Đang tải dữ liệu Benchmark bên Blue Team...</span></div>`;
+    return;
+  }
+
+  const hasReal = Boolean(data.real_handoff_evaluation && data.real_handoff_evaluation.methods);
+  const mode = hasReal && state.benchmarkDataset === "real" ? "real" : "standard";
+  const active = mode === "real" ? data.real_handoff_evaluation : data;
+
+  const methods = active.methods || {};
+  const sm = methods.sigma || {};
+  const um = methods.ueba || {};
+  const cm = methods.combined_sigma_ueba || {};
+  const rows = Array.isArray(active.case_by_case) ? active.case_by_case : [];
+  const disc = active.discrepancy_analysis || {};
+  const uebaOnly = Array.isArray(disc.ueba_caught_sigma_missed) ? disc.ueba_caught_sigma_missed : [];
+  const sigmaOnly = Array.isArray(disc.sigma_caught_ueba_missed) ? disc.sigma_caught_ueba_missed : [];
+  const fpSuppressed = Array.isArray(disc.sigma_false_positives_suppressed) ? disc.sigma_false_positives_suppressed : [];
+  const dynRules = Array.isArray(data.self_evolving_dynamic_sigma?.auto_generated_rules)
+    ? data.self_evolving_dynamic_sigma.auto_generated_rules
+    : [];
+  const aiExps = Array.isArray(data.ai_explanations) ? data.ai_explanations : [];
+
+  const fmtPct100 = (v) => (v != null ? `${Number(v).toFixed(2)}%` : "—");
+  const fmtF1Pct = (v) => (v != null ? `${(Number(v) <= 1 ? Number(v) * 100 : Number(v)).toFixed(2)}%` : "—");
+
+  const barRows = [
+    { label: "Static Sigma", pct: Number(sm.recall ?? 0), color: "#F59E0B" },
+    { label: "UEBA Scorer", pct: Number(um.recall ?? 0), color: "#38BDF8" },
+    { label: "Combined+ReAct", pct: Number(cm.recall ?? 0), color: "#10B981" },
+    ...rows.slice(0, 8).map((r) => ({
+      label: r.technique_id || r.case_id,
+      pct: r.expected === "MALICIOUS"
+        ? (r.combined_status === "TP" ? 100 : 0)
+        : (r.combined_status === "TN" ? 100 : 0),
+    })),
+  ];
+
+  container.innerHTML = `
+    <div class="gb-page-head">
+      <div>
+        <h1 class="gb-page-title">${esc(t("nav_benchmark"))} — Sigma vs UEBA vs Combined</h1>
+        <p class="gb-page-sub">${esc(t("benchmark_sub"))}</p>
+      </div>
+      <div class="page-actions gb-page-actions">
+        ${
+          hasReal
+            ? `<div class="gb-filter-group">
+                 <button class="gb-chip ${mode === "standard" ? "is-active" : ""}" data-ben-ds="standard">Standard Suite (${esc(data.cases ?? rows.length)} cases)</button>
+                 <button class="gb-chip ${mode === "real" ? "is-active" : ""}" data-ben-ds="real">Real Red Handoff (${esc(data.real_handoff_evaluation.cases)} cases)</button>
+               </div>`
+            : ""
+        }
+        <button class="gb-btn gb-btn-primary" id="ben-run-btn">${esc(t("run_benchmark"))}</button>
+        <button class="gb-btn" id="ben-export-md">${esc(t("export_benchmark_md"))}</button>
+      </div>
+    </div>
+
+    ${
+      hasReal && mode === "real"
+        ? `<div class="gb-banner is-info">
+             <span><strong>Real Red Team Handoff:</strong> Đang chấm điểm trên <code>${esc(active.source_file || "data/atomic/cases.jsonl")}</code> (${esc(active.cases)} cases, ${esc(active.total_events ?? 0)} sự kiện Windows EVTX thực tế).</span>
+             <span class="mono">Real F1: ${fmtF1Pct(active.real_f1)}</span>
+           </div>`
+        : ""
+    }
+
+    <div class="gb-kpi-grid cols-5">
+      <div class="gb-kpi-card" style="--kpi-accent: var(--gb-live);">
+        <div class="gb-kpi-top"><span class="gb-kpi-label">Precision (Combined)</span></div>
+        <div class="gb-kpi-main"><span class="gb-kpi-value tabular" style="color:var(--gb-live);">${fmtPct100(cm.precision)}</span></div>
+        <div class="gb-kpi-sub">Sigma ${fmtPct100(sm.precision)} · UEBA ${fmtPct100(um.precision)}</div>
+      </div>
+
+      <div class="gb-kpi-card" style="--kpi-accent: var(--gb-live);">
+        <div class="gb-kpi-top"><span class="gb-kpi-label">Recall (Combined)</span></div>
+        <div class="gb-kpi-main"><span class="gb-kpi-value tabular" style="color:var(--gb-live);">${fmtPct100(cm.recall)}</span></div>
+        <div class="gb-kpi-sub">Sigma ${fmtPct100(sm.recall)} · UEBA ${fmtPct100(um.recall)}</div>
+      </div>
+
+      <div class="gb-kpi-card" style="--kpi-accent: var(--gb-cyan);">
+        <div class="gb-kpi-top"><span class="gb-kpi-label">F1-Score (Combined)</span></div>
+        <div class="gb-kpi-main"><span class="gb-kpi-value tabular" style="color:var(--gb-cyan);">${fmtF1Pct(cm.f1)}</span></div>
+        <div class="gb-kpi-sub">Sigma ${fmtF1Pct(sm.f1)} vs UEBA ${fmtF1Pct(um.f1)}</div>
+      </div>
+
+      <div class="gb-kpi-card" style="--kpi-accent: var(--gb-warn);">
+        <div class="gb-kpi-top"><span class="gb-kpi-label">False Positive Rate</span></div>
+        <div class="gb-kpi-main"><span class="gb-kpi-value tabular" style="color:var(--gb-warn);">${fmtPct100(cm.fpr)}</span></div>
+        <div class="gb-kpi-sub">FP=${esc(cm.fp ?? 0)} / TN=${esc(cm.tn ?? 0)}</div>
+      </div>
+
+      <div class="gb-kpi-card" style="--kpi-accent: var(--gb-dryrun);">
+        <div class="gb-kpi-top"><span class="gb-kpi-label">Total Benchmark Cases</span></div>
+        <div class="gb-kpi-main"><span class="gb-kpi-value tabular">${esc(active.cases ?? rows.length)}</span></div>
+        <div class="gb-kpi-sub">Mal: ${esc(active.malicious_cases ?? 0)} · Ben: ${esc(active.benign_cases ?? 0)}</div>
+      </div>
+    </div>
+
+    <div class="gb-kpi-grid cols-3">
+      <section class="gb-card">
+        <div class="gb-card-header">
+          <span class="gb-card-title">1. Static Sigma (14 Rules)</span>
+          <span class="gb-pill gb-pill-warn">SIGNATURE</span>
+        </div>
+        <div class="mono" style="font-size:22px;font-weight:700;color:var(--gb-warn);">F1: ${fmtF1Pct(sm.f1)}</div>
+        <div style="font-size:12px;color:var(--gb-text-secondary);margin-top:6px;">
+          TP=${esc(sm.tp ?? 0)} · FP=${esc(sm.fp ?? 0)} · FN=${esc(sm.fn ?? 0)} · TN=${esc(sm.tn ?? 0)} · Avg ${esc(sm.avg_detection_time_ms ?? 0)} ms
+        </div>
+      </section>
+
+      <section class="gb-card">
+        <div class="gb-card-header">
+          <span class="gb-card-title">2. UEBA Behavioral Scorer</span>
+          <span class="gb-pill gb-pill-info">BEHAVIOR</span>
+        </div>
+        <div class="mono" style="font-size:22px;font-weight:700;color:var(--gb-cyan);">F1: ${fmtF1Pct(um.f1)}</div>
+        <div style="font-size:12px;color:var(--gb-text-secondary);margin-top:6px;">
+          TP=${esc(um.tp ?? 0)} · FP=${esc(um.fp ?? 0)} · FN=${esc(um.fn ?? 0)} · TN=${esc(um.tn ?? 0)} · Avg ${esc(um.avg_detection_time_ms ?? 0)} ms
+        </div>
+      </section>
+
+      <section class="gb-card" style="border-color:var(--gb-live-border);">
+        <div class="gb-card-header">
+          <span class="gb-card-title">3. Combined (Sigma + UEBA + 4-Mode ReAct)</span>
+          <span class="gb-pill gb-pill-live">BLUE ENGINE</span>
+        </div>
+        <div class="mono" style="font-size:22px;font-weight:700;color:var(--gb-live);">F1: ${fmtF1Pct(cm.f1)}</div>
+        <div style="font-size:12px;color:var(--gb-text-secondary);margin-top:6px;">
+          TP=${esc(cm.tp ?? 0)} · FP=${esc(cm.fp ?? 0)} · FN=${esc(cm.fn ?? 0)} · TN=${esc(cm.tn ?? 0)} · Avg ${esc(cm.avg_detection_time_ms ?? 0)} ms
+        </div>
+      </section>
+    </div>
+
+    <div class="gb-split-50-50">
+      <section class="gb-card">
+        <div class="gb-card-header">
+          <span class="gb-card-title">Confusion Matrix (Combined Blue Engine)</span>
+          <span class="mono" style="font-size:11px;color:var(--gb-text-muted);">TP / FP / FN / TN</span>
+        </div>
+        ${renderConfusionMatrixSvg(cm)}
+      </section>
+
+      <section class="gb-card">
+        <div class="gb-card-header">
+          <span class="gb-card-title">Detection Recall &amp; Case Accuracy</span>
+          <span class="mono" style="font-size:11px;color:var(--gb-text-muted);">Methods &amp; Techniques</span>
+        </div>
+        ${renderBenchmarkBarSvg(barRows)}
+      </section>
+    </div>
+
+    ${
+      dynRules.length
+        ? `<section class="gb-card">
+             <div class="gb-card-header">
+               <span class="gb-card-title">Self-Evolving Dynamic Sigma Rules (${esc(data.self_evolving_dynamic_sigma?.yaml_file || "rules/dynamic_sigma_generated.yml")})</span>
+               <span class="gb-pill gb-pill-live">${dynRules.length} Hot-Reloaded Rules</span>
+             </div>
+             <div style="display:flex;flex-direction:column;gap:6px;">
+               ${dynRules.map((ar) => `
+                 <div class="gb-banner">
+                   <span><strong class="mono" style="color:var(--gb-cyan);">${esc(ar.rule_id)}</strong> (${esc(ar.mitre_technique)}) — ${esc(ar.title || ar.created_from_case)}</span>
+                   <span class="gb-pill ${ar.hot_reload_verified ? "gb-pill-live" : "gb-pill-warn"}">${ar.hot_reload_verified ? `Verified ${esc(ar.subsequent_match_time_ms)} ms` : "Pending"}</span>
+                 </div>
+               `).join("")}
+             </div>
+           </section>`
+        : ""
+    }
+
+    <section class="gb-card">
+      <div class="gb-card-header">
+        <span class="gb-card-title">So sánh từng Case (Bấm dòng để xem phân tích ReAct, UEBA &amp; Dynamic Sigma)</span>
+        <span class="mono" style="font-size:11px;color:var(--gb-text-muted);">${rows.length} cases</span>
+      </div>
+      <div class="gb-table-wrap">
+        <table class="gb-table">
+          <thead>
+            <tr>
+              <th>Case ID</th>
+              <th>MITRE</th>
+              <th>Expected</th>
+              <th>Static Sigma</th>
+              <th>UEBA Score</th>
+              <th>Combined + ReAct</th>
+              <th>Phân tích lệch chuẩn</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${
+              rows.length
+                ? rows.map((r, idx) => `
+                    <tr class="is-clickable" data-ben-row="${idx}">
+                      <td class="mono" style="color:var(--gb-cyan);">${esc(r.case_id)}</td>
+                      <td class="mono">${esc(r.technique_id)}</td>
+                      <td><span class="gb-pill ${r.expected === "MALICIOUS" ? "gb-pill-critical" : "gb-pill-info"}">${esc(r.expected)}</span></td>
+                      <td><span class="gb-pill ${r.sigma_status === "TP" ? "gb-pill-live" : r.sigma_status === "TN" ? "gb-pill-info" : "gb-pill-warn"}">${esc(r.sigma_result)} (${esc(r.sigma_status)})</span></td>
+                      <td class="mono"><strong>${esc(r.ueba_score)}</strong>/100 (${esc(r.ueba_status)})</td>
+                      <td><span class="gb-pill ${r.combined_status === "TP" || r.combined_status === "TN" ? "gb-pill-live" : "gb-pill-critical"}">${esc(r.combined_result)} (${esc(r.combined_status)})</span></td>
+                      <td class="gb-cell-truncate" title="${esc(r.ueba_details || "")}">${esc(r.ueba_details || "—")}</td>
+                    </tr>
+                  `).join("")
+                : `<tr><td colspan="7"><div class="gb-empty-state">${esc(t("no_data"))}</div></td></tr>`
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+
+  container.querySelectorAll("[data-ben-ds]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.benchmarkDataset = btn.getAttribute("data-ben-ds") || "standard";
+      actions.rerender();
+    });
+  });
+
+  container.querySelector("#ben-run-btn")?.addEventListener("click", () => actions.runBenchmark());
+
+  container.querySelector("#ben-export-md")?.addEventListener("click", () => {
+    const md = data.markdown_report || `# GLOBALBAN BLUE TEAM BENCHMARK\n\nF1=${cm.f1 ?? "—"}, Precision=${cm.precision ?? "—"}%, Recall=${cm.recall ?? "—"}%\n`;
+    const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "COMPARISON_SIGMA_UEBA_COMBINED.md";
+    a.click();
+  });
+
+  container.querySelectorAll("tr[data-ben-row]").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      const idx = Number(tr.getAttribute("data-ben-row"));
+      const row = rows[idx];
+      if (!row) return;
+      const uItem = uebaOnly.find((x) => x.case_id === row.case_id);
+      const sItem = sigmaOnly.find((x) => x.case_id === row.case_id);
+      const fpItem = fpSuppressed.find((x) => x.case_id === row.case_id);
+      const expl = aiExps.find((x) => x.case_id === row.case_id);
+
+      let bannerHtml = "";
+      if (uItem) {
+        bannerHtml = `<div class="gb-banner is-ok"><div><strong>UEBA &amp; ReAct bắt được khi Sigma bỏ sót:</strong> ${esc(uItem.reason_sigma_missed)}</div></div>`;
+      } else if (sItem) {
+        bannerHtml = `<div class="gb-banner is-info"><div><strong>Sigma &amp; ReAct #4 bắt sự kiện đơn lẻ Critical:</strong> ${esc(sItem.reason_ueba_missed)}</div></div>`;
+      } else if (fpItem) {
+        bannerHtml = `<div class="gb-banner is-ok"><div><strong>ReAct #4 khử báo động giả (FP) của Sigma:</strong> ${esc(fpItem.explanation)}</div></div>`;
+      }
+
+      openDrawer({
+        eyebrow: `BLUE BENCHMARK · ${row.technique_id || "CASE"}`,
+        title: row.name || row.case_id,
+        bodyHtml: `
+          ${bannerHtml}
+          <div class="gb-kv-grid">
+            <span class="gb-kv-key">Case ID</span><span class="gb-kv-val mono">${esc(row.case_id)}</span>
+            <span class="gb-kv-key">Expected</span><span class="gb-kv-val">${esc(row.expected)}</span>
+            <span class="gb-kv-key">Static Sigma</span><span class="gb-kv-val">${esc(row.sigma_result)} (${esc(row.sigma_status)}) · ${esc(row.sigma_details || "-")}</span>
+            <span class="gb-kv-key">UEBA Scorer</span><span class="gb-kv-val mono">${esc(row.ueba_score)}/100 (${esc(row.ueba_result)} / ${esc(row.ueba_status)})</span>
+            <span class="gb-kv-key">Combined + ReAct</span><span class="gb-kv-val">${esc(row.combined_result)} (${esc(row.combined_score)}/100 · ${esc(row.react_verdict_type || "")})</span>
+            <span class="gb-kv-key">ReAct Patterns</span><span class="gb-kv-val mono">${esc((row.react_patterns || []).join(", ") || "-")}</span>
+            <span class="gb-kv-key">Dynamic Sigma</span><span class="gb-kv-val mono">${esc(row.dynamic_sigma_evolved_rule || "—")}</span>
+          </div>
+          <div class="gb-field"><label>Chi tiết lệch chuẩn UEBA</label><div class="gb-terminal">${esc(row.ueba_details || "Khớp thói quen lịch sử")}</div></div>
+          ${expl ? `<div class="gb-field"><label>AI SOC Explainer</label><div class="gb-terminal">${esc(expl.explanation_markdown || "")}</div></div>` : ""}
+        `,
+        footerHtml: `<button class="gb-btn gb-btn-primary" id="ben-ask-copilot">${esc(t("ask_copilot"))}</button>`,
+      });
+      document.getElementById("ben-ask-copilot")?.addEventListener("click", () => {
+        closeDrawer();
+        actions.askCopilotAbout(`Giải thích kết quả benchmark case ${row.case_id} (${row.technique_id}): Sigma=${row.sigma_result}, UEBA=${row.ueba_score}/100, Combined=${row.combined_result}`);
+      });
+    });
+  });
 }
 
 /* ==========================================================================

@@ -43,7 +43,12 @@ from globalban.audit.prevention_view import (
     summarize_prevention_evidence,
 )
 from globalban.audit.rollback import RollbackManager
+from globalban.baseline.entity_profiler import EntityProfiler
+from globalban.ai_agent.explainer_agent import ExplainerAgent
 from globalban.config import AIConfig, AppConfig, HardwareConfig, load_config
+from globalban.detector.ueba_scorer import UEBAScorer
+from globalban.evaluation.protocol import evaluate_cases, load_labeled_cases
+from globalban.evaluation.sigma_benchmark import SigmaBenchmark, build_standard_benchmark_suite
 from globalban.ingestion.remote_server import detect_host_ipv4_addresses
 from globalban.policy.gate import PolicyGate
 from globalban.policy.guard import PolicyGuard
@@ -1497,6 +1502,183 @@ class GlobalBanConsoleService:
         self._publish_event("snapshot", snap)
         self._publish_event("proxy_log", {"line": line, "status": proxy_status["status"]})
         return proxy_status
+
+    # ── Benchmark & Quantitative Evaluation ───────────────────────────────────
+
+    def _evaluate_real_handoff_locked(self) -> dict[str, Any] | None:
+        cases_jsonl = self.root_dir / "data" / "atomic" / "cases.jsonl"
+        if not cases_jsonl.is_file():
+            return None
+        try:
+            raw_cases: list[dict[str, Any]] = []
+            raw_case_events: dict[str, list[dict[str, Any]]] = {}
+            total_events = 0
+            for line in cases_jsonl.read_text(encoding="utf-8-sig").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                rec = json.loads(line)
+                cid = str(rec["case_id"])
+                events = list(rec.get("events") or [])
+                raw_cases.append(rec)
+                raw_case_events[cid] = events
+                total_events += len(events)
+            if not raw_cases:
+                return None
+
+            labeled_cases = load_labeled_cases(cases_jsonl)
+            seq_report = evaluate_cases(labeled_cases)
+            profiler = EntityProfiler()
+            for rc in raw_cases:
+                if not bool(rc.get("is_malicious", rc.get("expected_detected", False))):
+                    for rev in raw_case_events.get(str(rc["case_id"]), []):
+                        profiler.fit_event(rev)
+
+            bench = SigmaBenchmark(
+                profiler=profiler,
+                ueba_scorer=UEBAScorer(profiler=profiler, threshold=60),
+                explainer=ExplainerAgent(),
+                dynamic_rules_path=self.root_dir / "rules" / "dynamic_sigma_generated.yml",
+            )
+            res = bench.run_benchmark(raw_cases, raw_case_events)
+            cm = res["combined_metrics"]
+            return {
+                "source_file": str(cases_jsonl.relative_to(self.root_dir)),
+                "cases": res["total_cases"],
+                "malicious_cases": res["malicious_cases"],
+                "benign_cases": res["benign_cases"],
+                "total_events": total_events,
+                "real_f1": cm["f1"],
+                "methods": {
+                    "sigma": res["sigma_metrics"],
+                    "ueba": res["ueba_metrics"],
+                    "combined_sigma_ueba": cm,
+                },
+                "discrepancy_analysis": {
+                    "ueba_caught_sigma_missed": res["ueba_caught_sigma_missed"],
+                    "sigma_caught_ueba_missed": res["sigma_caught_ueba_missed"],
+                    "sigma_false_positives_suppressed": res["sigma_false_positives_suppressed"],
+                },
+                "sequence_correlator": seq_report.to_dict(),
+                "case_by_case": res["comparison_table"],
+            }
+        except Exception:
+            return None
+
+    def _build_benchmark_payload(self, *, persist: bool = False) -> dict[str, Any]:
+        cfg = self._load_config_safe()
+        hw: HardwareConfig = cfg.hardware
+        profiler, cases, case_events_map = build_standard_benchmark_suite()
+        dynamic_rules_path = self.root_dir / "rules" / "dynamic_sigma_generated.yml"
+        benchmark = SigmaBenchmark(
+            profiler=profiler,
+            ueba_scorer=UEBAScorer(profiler=profiler, threshold=60),
+            explainer=ExplainerAgent(),
+            dynamic_rules_path=dynamic_rules_path,
+        )
+        results = benchmark.run_benchmark(cases, case_events_map)
+        sm = results["sigma_metrics"]
+        um = results["ueba_metrics"]
+        cm = results["combined_metrics"]
+        auto_rules = results.get("auto_generated_dynamic_sigma_rules") or []
+
+        report_md_path = self.root_dir / "docs" / "COMPARISON_SIGMA_UEBA_COMBINED.md"
+        if persist:
+            benchmark.export_markdown_report(results, report_md_path)
+            md_text = report_md_path.read_text(encoding="utf-8")
+        else:
+            import tempfile
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                tmp_md = Path(tmp_dir) / "COMPARISON.md"
+                benchmark.export_markdown_report(results, tmp_md)
+                md_text = tmp_md.read_text(encoding="utf-8")
+
+        real_handoff = self._evaluate_real_handoff_locked()
+        payload: dict[str, Any] = {
+            "hardware_configuration": {
+                "os": hw.os,
+                "device_model": hw.device_model,
+                "cpu": hw.cpu,
+                "ram_gb": f"{hw.ram_gb} GB",
+                "gpu": hw.gpu,
+                "local_ai_runtime": f"{hw.local_ai_runtime} [{cfg.ai.base_url}]",
+                "open_models": list(hw.open_models),
+            },
+            "cases": results["total_cases"],
+            "malicious_cases": results["malicious_cases"],
+            "benign_cases": results["benign_cases"],
+            "methods": {
+                "sigma": sm,
+                "ueba": um,
+                "combined_sigma_ueba": cm,
+            },
+            "self_evolving_dynamic_sigma": {
+                "yaml_file": str(dynamic_rules_path.relative_to(self.root_dir)),
+                "auto_generated_rules_count": len(auto_rules),
+                "auto_generated_rules": auto_rules,
+            },
+            "discrepancy_analysis": {
+                "ueba_caught_sigma_missed": results["ueba_caught_sigma_missed"],
+                "sigma_caught_ueba_missed": results["sigma_caught_ueba_missed"],
+                "sigma_false_positives_suppressed": results["sigma_false_positives_suppressed"],
+            },
+            "case_by_case": results["comparison_table"],
+            "ai_explanations": results.get("ai_explanations", []),
+            "real_f1": real_handoff["real_f1"] if real_handoff else None,
+            "real_handoff_evaluation": real_handoff,
+        }
+
+        if persist:
+            report_json_path = self.root_dir / "evaluation-report.json"
+            report_json_path.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            with self._lock:
+                self._benchmark_f1 = float(cm["f1"])
+                self._benchmark_precision = float(cm["precision"])
+                self._benchmark_recall = float(cm["recall"])
+                self._benchmark_fpr = float(cm["fpr"])
+                ts_now = time.strftime("%H:%M:%S")
+                self._log_lines.append(
+                    {
+                        "text": (
+                            f"[{ts_now}] [Blue Benchmark] Chấm điểm Sigma={sm['f1']:.2f} | "
+                            f"UEBA={um['f1']:.2f} | Combined={cm['f1']:.2f} "
+                            f"(TP={cm['tp']}, FP={cm['fp']}, FN={cm['fn']}, TN={cm['tn']})"
+                        ),
+                        "level": "react_ok",
+                    }
+                )
+                self._log_lines = self._log_lines[-300:]
+                snap = self.get_snapshot()
+            self._publish_event("snapshot", snap)
+
+        payload["markdown_report"] = md_text
+        payload["source_status"] = "real_and_standard" if real_handoff else "standard_suite"
+        return payload
+
+    def get_benchmark_summary(self) -> dict[str, Any]:
+        eval_file = self.root_dir / "evaluation-report.json"
+        md_file = self.root_dir / "docs" / "COMPARISON_SIGMA_UEBA_COMBINED.md"
+        if eval_file.exists():
+            try:
+                data = json.loads(eval_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and "methods" in data and "case_by_case" in data:
+                    if data.get("real_handoff_evaluation") is None:
+                        real_handoff = self._evaluate_real_handoff_locked()
+                        if real_handoff is not None:
+                            data["real_handoff_evaluation"] = real_handoff
+                            data["real_f1"] = real_handoff["real_f1"]
+                    data["markdown_report"] = md_file.read_text(encoding="utf-8") if md_file.exists() else ""
+                    data["source_status"] = "real_and_standard" if data.get("real_handoff_evaluation") else "standard_suite"
+                    return data
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+        return self._build_benchmark_payload(persist=False)
+
+    def run_benchmark(self) -> dict[str, Any]:
+        return self._build_benchmark_payload(persist=True)
 
     # ── AI SOC Copilot ────────────────────────────────────────────────────────
 

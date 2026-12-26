@@ -66,6 +66,9 @@ export const api = {
 
   getTelemetry: () => request("/api/telemetry"),
 
+  getBenchmark: () => request("/api/benchmark"),
+  runBenchmark: () => request("/api/benchmark/run", { method: "POST" }),
+
   getProxy: () => request("/api/proxy"),
   startProxy: (bind_host, port, upstream) =>
     request("/api/proxy/start", { method: "POST", body: JSON.stringify({ bind_host, port: Number(port), upstream }) }),
