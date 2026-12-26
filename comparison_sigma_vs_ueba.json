@@ -1,17 +1,139 @@
 {
-  "status": "pending_aligned_evtx",
-  "reason": "The previous report used label- and case-name-based prediction overrides and was invalidated. The current pipeline stopped at baseline-01 because no EVTX records matched its ground-truth time window.",
-  "required_metrics": [
-    "true_positive",
-    "false_positive",
-    "false_negative",
-    "f1",
-    "mean_detection_time_ms"
+  "total_cases": 4,
+  "malicious_cases": 1,
+  "benign_cases": 3,
+  "evaluation_method": "Every detector receives the same events for each labeled case. Detection time is detector execution wall time per case; combined is Sigma plus UEBA execution time.",
+  "runtime_environment": {
+    "os": "Windows-10-10.0.19045-SP0",
+    "cpu": "12th Gen Intel(R) Core(TM) i7-1255U",
+    "logical_cpu_count": 2,
+    "ram_gib": 2.0,
+    "nvidia_gpu": "not detected (nvidia-smi unavailable)",
+    "soc_assistant_runtime": "Ollama local (not used by detection metrics)",
+    "soc_assistant_model": "qwen2.5:3b"
+  },
+  "sigma_metrics": {
+    "tp": 1,
+    "fp": 3,
+    "fn": 0,
+    "tn": 0,
+    "precision": 25.0,
+    "recall": 100.0,
+    "f1": 0.4,
+    "fpr": 100.0,
+    "mean_detection_time_ms": 0.2648
+  },
+  "ueba_metrics": {
+    "tp": 1,
+    "fp": 0,
+    "fn": 0,
+    "tn": 3,
+    "precision": 100.0,
+    "recall": 100.0,
+    "f1": 1.0,
+    "fpr": 0.0,
+    "mean_detection_time_ms": 0.7768
+  },
+  "combined_metrics": {
+    "tp": 1,
+    "fp": 3,
+    "fn": 0,
+    "tn": 0,
+    "precision": 25.0,
+    "recall": 100.0,
+    "f1": 0.4,
+    "fpr": 100.0,
+    "mean_detection_time_ms": 1.0416
+  },
+  "missed_by_sigma_caught_by_ueba": [],
+  "missed_by_ueba_caught_by_sigma": [],
+  "comparison_table": [
+    {
+      "case_id": "baseline-day-01",
+      "technique_id": "BASELINE",
+      "name": "Routine",
+      "expected": "BENIGN",
+      "sigma_result": "ALERT",
+      "sigma_status": "FP",
+      "sigma_detection_time_ms": 0.0818,
+      "ueba_score": 0,
+      "ueba_result": "NORMAL",
+      "ueba_status": "TN",
+      "ueba_detection_time_ms": 0.2865,
+      "combined_result": "ALERT",
+      "combined_status": "FP",
+      "combined_detection_time_ms": 0.3683,
+      "sigma_details": "sigma-win-powershell-process-enumeration",
+      "ueba_details": "Thói quen khớp lịch sử",
+      "sigma_missed_ueba_caught": false,
+      "ueba_missed_sigma_caught": false
+    },
+    {
+      "case_id": "atomic-T1059-001-test-01",
+      "technique_id": "T1059.001",
+      "name": "Atomic T1059.001 Test 1 - PowerShell EncodedCommand Execution",
+      "expected": "MALICIOUS",
+      "sigma_result": "ALERT",
+      "sigma_status": "TP",
+      "sigma_detection_time_ms": 0.3109,
+      "ueba_score": 100,
+      "ueba_result": "ANOMALY",
+      "ueba_status": "TP",
+      "ueba_detection_time_ms": 1.6366,
+      "combined_result": "ALERT",
+      "combined_status": "TP",
+      "combined_detection_time_ms": 1.9475,
+      "sigma_details": "sigma-win-powershell-process-enumeration, sigma-win-powershell-encoded-cmd",
+      "ueba_details": "Phát hiện lệnh PowerShell làm rối/mã hóa Base64 (-EncodedCommand / IEX)",
+      "sigma_missed_ueba_caught": false,
+      "ueba_missed_sigma_caught": false
+    },
+    {
+      "case_id": "baseline-day-02",
+      "technique_id": "BASELINE",
+      "name": "Routine",
+      "expected": "BENIGN",
+      "sigma_result": "ALERT",
+      "sigma_status": "FP",
+      "sigma_detection_time_ms": 0.0497,
+      "ueba_score": 0,
+      "ueba_result": "NORMAL",
+      "ueba_status": "TN",
+      "ueba_detection_time_ms": 0.1332,
+      "combined_result": "ALERT",
+      "combined_status": "FP",
+      "combined_detection_time_ms": 0.1829,
+      "sigma_details": "sigma-win-powershell-process-enumeration",
+      "ueba_details": "Thói quen khớp lịch sử",
+      "sigma_missed_ueba_caught": false,
+      "ueba_missed_sigma_caught": false
+    },
+    {
+      "case_id": "baseline-day-03",
+      "technique_id": "BASELINE",
+      "name": "Routine",
+      "expected": "BENIGN",
+      "sigma_result": "ALERT",
+      "sigma_status": "FP",
+      "sigma_detection_time_ms": 0.6169,
+      "ueba_score": 0,
+      "ueba_result": "NORMAL",
+      "ueba_status": "TN",
+      "ueba_detection_time_ms": 1.051,
+      "combined_result": "ALERT",
+      "combined_status": "FP",
+      "combined_detection_time_ms": 1.6679,
+      "sigma_details": "sigma-win-powershell-process-enumeration",
+      "ueba_details": "Thói quen khớp lịch sử",
+      "sigma_missed_ueba_caught": false,
+      "ueba_missed_sigma_caught": false
+    }
   ],
-  "detectors": [
-    "sigma",
-    "ueba",
-    "sigma_or_ueba"
-  ],
-  "rerun_command": "python .\\redteam-harness\\bridge_evaluate.py"
+  "ai_explanations": [
+    {
+      "case_id": "atomic-T1059-001-test-01",
+      "technique_id": "T1059.001",
+      "explanation_markdown": "### 🛡️ CẢNH BÁO BẤT THƯỜNG UEBA: [CRITICAL] Điểm Lệch Chuẩn 100/100\n- **Đối tượng (User, Host)**: `PC1` trên máy `DESKTOP-T0VNRLI`\n- **Kỹ thuật MITRE ATT&CK**: `T1059.001` — Command and Scripting: PowerShell (Lệnh PowerShell mã hóa Base64)\n- **Chiến thuật**: Thực thi lệnh mã độc (Execution)\n\n#### 1. Lời Giải Thích Ngữ Cảnh Từ AI Agent:\n> Phát hiện chuỗi hành vi lệch chuẩn nghiêm trọng (Điểm Anomaly = 100/100) trên tài khoản `PC1` tại máy `DESKTOP-T0VNRLI`. Các sự kiện vi phạm: Phát hiện lệnh PowerShell làm rối/mã hóa Base64 (-EncodedCommand / IEX); Phát hiện lệnh PowerShell làm rối/mã hóa Base64 (-EncodedCommand / IEX); Tiến trình lạ: git-remote-https.exe; Chuỗi tiến trình bất thường: git.exe -> git-remote-https.exe (chuỗi lệnh: `\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInter`...). Ánh xạ MITRE ATT&CK: **Command and Scripting: PowerShell (Lệnh PowerShell mã hóa Base64)**.\n\n#### 2. Đối Chiếu Hồ Sơ Lịch Sử & Hành Vi Quan Sát:\n- **Thói quen lịch sử**: Tài khoản `PC1` có vai trò người dùng tiêu chuẩn. Trong 1 ngày qua chỉ hoạt động trong khung giờ 08:00–18:00 các ngày làm việc, chủ yếu sử dụng các ứng dụng `sysmon64.exe, powershell.exe, git.exe, conhost.exe`. Tỷ lệ dùng công cụ dòng lệnh quản trị chỉ chiếm 11.5% tổng số sự kiện.\n- **Hành vi vừa diễn ra**: Vào lúc 11:18:01 ngày 26/12/2026, hệ thống ghi nhận 55 sự kiện Windows liên tiếp. Lý do cảnh báo: Phát hiện lệnh PowerShell làm rối/mã hóa Base64 (-EncodedCommand / IEX); Phát hiện lệnh PowerShell làm rối/mã hóa Base64 (-EncodedCommand / IEX); Tiến trình lạ: git-remote-https.exe; Chuỗi tiến trình bất thường: git.exe -> git-remote-https.exe.\n\n#### 3. Khuyến Nghị Hành Động (SOC Recommendations):\n- [ ] Khóa tạm thời phiên đăng nhập của tài khoản `PC1` và yêu cầu xác thực lại đa yếu tố (MFA).\n- [ ] Cô lập máy trạm `DESKTOP-T0VNRLI` khỏi dải mạng nội bộ nếu phát hiện tiến trình lạ vẫn đang duy trì kết nối.\n- [ ] Kiểm tra lại toàn bộ Scheduled Tasks và dịch vụ khởi động tự động vừa được đăng ký gần nhất.\n- [ ] Trích xuất bộ EVTX trong khung giờ 11:18:01 ngày 26/12/2026 để đối chiếu pháp chứng số chuyên sâu."
+    }
+  ]
 }
