@@ -11,6 +11,7 @@ from globalban.agent.assistant import (
     SYSTEM_PERSONA_PROMPT,
     NaturalLanguageAgent,
     classify_intent,
+    local_consensus_judge_enabled,
     local_react_steps_enabled,
     sanitize_untrusted_log_text,
     select_model_for_query,
@@ -264,3 +265,80 @@ def test_natural_language_agent_answers_with_evidence_and_tools(tmp_path: Path) 
     assert resp_explain.selected_tools == tuple(dict.fromkeys(react_actions))
     for section in ("• Mức độ:", "• Giải thích:", "• Bằng chứng:", "• Kỹ thuật MITRE:", "• Bước tiếp theo:"):
         assert section in resp_explain.answer
+
+
+def test_real_llm_consensus_judge_invoked_when_enabled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK", "0")
+    monkeypatch.setenv("GLOBALBAN_ENABLE_LLM_REACT_STEPS", "1")
+    monkeypatch.setenv("GLOBALBAN_ENABLE_LLM_CONSENSUS_JUDGE", "1")
+    assert local_consensus_judge_enabled() is True
+
+    alerts_file = tmp_path / "alerts.jsonl"
+    alerts_file.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-11-26T08:00:02Z",
+                "event": "LIVE_ALERT",
+                "event_record_id": "10502",
+                "host": "DESKTOP-3K305I1",
+                "username": "main",
+                "score": 90,
+                "severity": "CRITICAL",
+                "reasons": ["PowerShell EncodedCommand"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    baseline_file = tmp_path / "baseline.json"
+    baseline_file.write_text(json.dumps({"total": 100, "frozen": True}), encoding="utf-8")
+
+    called_models: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, content: str) -> None:
+            self._content = content
+
+        def read(self) -> bytes:
+            return json.dumps({"choices": [{"message": {"content": self._content}}]}).encode("utf-8")
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def _fake_urlopen(req: object, timeout: float = 30.0) -> _FakeResp:
+        payload = json.loads(req.data.decode("utf-8"))  # type: ignore[attr-defined]
+        model_name = payload["model"]
+        called_models.append(model_name)
+        user_msg = payload["messages"][-1]["content"]
+        if "giám khảo phân xử" in user_msg.lower():
+            return _FakeResp(
+                json.dumps(
+                    {
+                        "is_anomaly": True,
+                        "score": 91,
+                        "rationale": f"LLM vote từ {model_name}",
+                    }
+                )
+            )
+        if "FINAL_ANSWER" in user_msg or payload["messages"][0]["content"].startswith("Bạn là ReAct"):
+            return _FakeResp(
+                json.dumps(
+                    {
+                        "thought": "Đủ bằng chứng kết luận.",
+                        "action": "FINAL_ANSWER",
+                        "action_input": {},
+                        "final_answer": "Phát hiện PowerShell bất thường.",
+                    }
+                )
+            )
+        return _FakeResp("• Mức độ: CRITICAL\n• Giải thích: Test\n• Bằng chứng: EventRecordID=10502\n• Kỹ thuật MITRE: T1059.001\n• Bước tiếp theo: Kiểm tra.")
+
+    monkeypatch.setattr("globalban.agent.assistant.urlopen", _fake_urlopen)
+
+    agent = NaturalLanguageAgent(alerts_path=alerts_file, baseline_path=baseline_file)
+    resp = agent.ask("Phân tích vùng xám và đối chứng Sigma vs UEBA cho cảnh báo 90 điểm")
+    assert resp.mode == "local_llm_react"
+    assert len(resp.judge_models) >= 2
+    assert any(jm in called_models for jm in resp.judge_models)

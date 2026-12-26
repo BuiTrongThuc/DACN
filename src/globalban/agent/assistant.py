@@ -76,6 +76,18 @@ def local_react_steps_enabled() -> bool:
     }
 
 
+def local_consensus_judge_enabled() -> bool:
+    """Enable real local LLM consensus judge voting when local ReAct LLM calls are enabled."""
+    if not local_react_steps_enabled():
+        return False
+    return os.getenv("GLOBALBAN_ENABLE_LLM_CONSENSUS_JUDGE", "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
 def extract_and_decode_base64_payloads(texts: list[str]) -> list[dict[str, str]]:
     """Agentic tool (Skill 2): Automatically detect and decode Base64 & multi-layer obfuscated PowerShell/CMD payloads."""
     decoded_items: list[dict[str, str]] = []
@@ -1039,6 +1051,49 @@ class NaturalLanguageAgent:
 
             return _step
 
+        def _make_judge_vote_fn(target_model: str) -> Callable[[dict[str, Any]], str | None]:
+            def _vote(evidence_summary: dict[str, Any]) -> str | None:
+                if not local_consensus_judge_enabled():
+                    return None
+                prompt = (
+                    "Bạn là giám khảo phân xử cảnh báo an ninh mạng Windows SOC. "
+                    "Hãy đánh giá bằng chứng JSON sau và trả về DUY NHẤT một JSON object hợp lệ gồm: "
+                    '{"is_anomaly": true/false, "score": <số nguyên 0..100>, "rationale": "<giải thích ngắn gọn bằng tiếng Việt>"}. '
+                    f"Bằng chứng: {json.dumps(evidence_summary, ensure_ascii=False)}"
+                )
+                body = json.dumps(
+                    {
+                        "model": target_model,
+                        "temperature": 0.0,
+                        "messages": [
+                            {"role": "system", "content": "Trả về duy nhất JSON object hợp lệ."},
+                            {"role": "user", "content": prompt},
+                        ],
+                        "response_format": {"type": "json_object"},
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                req = Request(
+                    f"{base_url}/chat/completions",
+                    data=body,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    method="POST",
+                )
+                with urlopen(req, timeout=_LOCAL_LLM_TIMEOUT_SECONDS) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    return str(data["choices"][0]["message"]["content"])
+
+            return _vote
+
+        judge_vote_fns = (
+            {j_model: _make_judge_vote_fn(j_model) for j_model in dict.fromkeys(judge_models)}
+            if local_consensus_judge_enabled()
+            else None
+        )
+
         secondary_fallbacks = [
             (fb_m, _make_llm_step_for_model(fb_m))
             for fb_m in fallback_models
@@ -1056,6 +1111,7 @@ class NaturalLanguageAgent:
             llm_step_fn=_make_llm_step_for_model(model),
             fallback_llm_step_fns=secondary_fallbacks,
             judge_models=judge_models,
+            judge_vote_fns=judge_vote_fns,
             max_steps=5,
             risk_score=max_score,
         )

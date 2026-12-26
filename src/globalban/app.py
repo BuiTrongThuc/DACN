@@ -197,6 +197,8 @@ class GlobalBanApp:
         self._pulse_job: str | None = None
         self._ai_autosave_job: str | None = None
         self._benchmark_f1: float | None = None
+        self._real_log_f1: float | None = None
+        self._real_log_f1_explanation: str = ""
         self._load_ai_settings()
         self._build_ui()
         for variable in (self._ai_enabled, self._ai_model, self._ai_base_url):
@@ -694,7 +696,7 @@ class GlobalBanApp:
         live_btn_frame.pack(fill="x")
         self._live_tab_btn = tk.Button(
             live_btn_frame,
-            text="🔴  05  LIVE RED TEAM",
+            text="🔴  02  LIVE RED TEAM",
             command=self._open_live_panel,
             fg=palette["red"],
             bg="#1a0d0d",
@@ -712,7 +714,7 @@ class GlobalBanApp:
         chat_btn_frame.pack(fill="x")
         self._chat_tab_btn = tk.Button(
             chat_btn_frame,
-            text="💬  06  AI SOC CHAT",
+            text="💬  03  AI SOC CHAT",
             command=self._open_chat_panel,
             fg=palette["cyan"],
             bg="#0d1e2a",
@@ -730,7 +732,7 @@ class GlobalBanApp:
         prev_btn_frame.pack(fill="x")
         self._prevention_tab_btn = tk.Button(
             prev_btn_frame,
-            text="🛡️  07  NGĂN CHẶN",
+            text="🛡️  04  NGĂN CHẶN",
             command=self._open_prevention_panel,
             fg=palette["green"],
             bg="#0d2219",
@@ -744,9 +746,9 @@ class GlobalBanApp:
         )
         self._prevention_tab_btn.pack(fill="x")
         tk.Label(sidebar, text="DỮ LIỆU & KIỂM SOÁT", fg="#536579", bg=palette["sidebar"], font=("Consolas", 7, "bold")).pack(anchor="w", pady=(18, 7))
-        self._nav_item(sidebar, "02", "telemetry", nav_key="telemetry", command=self._open_telemetry_panel)
-        self._nav_item(sidebar, "03", "audit", nav_key="audit", command=self._open_audit_panel)
-        self._nav_item(sidebar, "04", "proxy", nav_key="proxy", command=self._open_proxy_panel)
+        self._nav_item(sidebar, "05", "telemetry", nav_key="telemetry", command=self._open_telemetry_panel)
+        self._nav_item(sidebar, "06", "audit", nav_key="audit", command=self._open_audit_panel)
+        self._nav_item(sidebar, "07", "proxy", nav_key="proxy", command=self._open_proxy_panel)
         spacer = tk.Frame(sidebar, bg=palette["sidebar"])
         spacer.pack(fill="both", expand=True)
         status_box = tk.Frame(sidebar, bg="#10251f", padx=8, pady=10, highlightthickness=1, highlightbackground="#1d493a")
@@ -1087,7 +1089,8 @@ class GlobalBanApp:
             accent.configure(bg=p["cyan"] if is_active else bg)
             content.configure(bg=bg)
             for child in content.winfo_children():
-                child.configure(bg=bg)
+                if isinstance(child, (tk.Label, tk.Button, tk.Frame)):
+                    child.configure(bg=bg)
             if isinstance(btn, tk.Button):
                 self._bind_hover(btn, bg, "#203f4a")
         special = (
@@ -3373,6 +3376,13 @@ class GlobalBanApp:
                 ),
             )
 
+    def _format_alert_metric_text(self) -> str:
+        if self._benchmark_f1 is not None and self._real_log_f1 is not None:
+            return f"{self._alert_count} (Bench F1={self._benchmark_f1:.2f} | Real F1={self._real_log_f1:.2f})"
+        if self._benchmark_f1 is not None:
+            return f"{self._alert_count} (Bench F1={self._benchmark_f1:.2f})"
+        return str(self._alert_count)
+
     def _hydrate_monitor_from_workspace(self) -> None:
         """Nạp dữ liệu thực tế từ Baseline, Evaluation Report, Live Alerts và Audit Log ngay khi khởi động."""
         root_dir = Path(__file__).resolve().parents[2]
@@ -3402,6 +3412,12 @@ class GlobalBanApp:
                     if isinstance(f1_val, (int, float)):
                         self._benchmark_f1 = float(f1_val)
                     eval_tp = int(combined.get("tp", 0) or 0)
+                    real_eval = edata.get("real_log_evaluation") or {}
+                    if isinstance(real_eval, dict):
+                        real_f1_val = real_eval.get("f1")
+                        if isinstance(real_f1_val, (int, float)):
+                            self._real_log_f1 = float(real_f1_val)
+                        self._real_log_f1_explanation = str(real_eval.get("f1_explanation") or "")
             except (OSError, json.JSONDecodeError, ValueError):
                 pass
 
@@ -3430,10 +3446,7 @@ class GlobalBanApp:
         self._event_count = baseline_total + len(live_events)
         self._alert_count = len(live_alerts) if live_alerts else eval_tp
         self._events.set(f"{self._event_count:,}")
-        if self._benchmark_f1 is not None:
-            self._alerts.set(f"{self._alert_count} (F1 = {self._benchmark_f1:.2f})")
-        else:
-            self._alerts.set(str(self._alert_count))
+        self._alerts.set(self._format_alert_metric_text())
 
         # Điền dòng nhật ký hoạt động ban đầu theo đúng cấu trúc màu của dashboard_01
         ts_now = time.strftime("%H:%M:%S")
@@ -3444,6 +3457,8 @@ class GlobalBanApp:
         self._log_lines.append(
             f"[{ts_now}] [ReAct #4] Đã nạp hồ sơ UEBA Baseline ({baseline_total:,} sự kiện chuẩn) & 7 Cybersecurity Skills cục bộ"
         )
+        if self._real_log_f1_explanation:
+            self._log_lines.append(f"[{ts_now}] [Đánh giá Log thật] {self._real_log_f1_explanation}")
 
         # Nạp các dòng cảnh báo/sự kiện thật gần nhất vào bảng Recent Events & log box
         self._event_rows.clear()
@@ -3875,10 +3890,7 @@ class GlobalBanApp:
                 )
                 self._alert_count += int("WARNING" in line or "risk" in line.lower())
                 self._events.set(f"{self._event_count:,}")
-                if self._benchmark_f1 is not None:
-                    self._alerts.set(f"{self._alert_count} (F1 = {self._benchmark_f1:.2f})")
-                else:
-                    self._alerts.set(str(self._alert_count))
+                self._alerts.set(self._format_alert_metric_text())
                 self._refresh_log()
         except queue.Empty:
             pass
