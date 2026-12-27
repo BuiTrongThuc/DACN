@@ -129,10 +129,25 @@ def _score_attack_techniques(
         score += 35
         reasons.append("data archived for staging/exfiltration")
 
-    # T1070.004: xóa dấu vết bằng del/Remove-Item cưỡng bức.
+    # T1070.004: xóa dấu vết bằng del/Remove-Item cưỡng bức hoặc Sysmon EID 23.
     if "del /f /q" in behavior_text or ("remove-item" in behavior_text and "-force" in behavior_text):
         score += 25
         reasons.append("forced file deletion (indicator removal)")
+
+    # T1059.003: nối chuỗi lệnh bất thường qua cmd.exe /c.
+    if ("cmd /c" in normalized or "cmd.exe /c" in normalized) and " & " in normalized:
+        score += 35
+        reasons.append("chained cmd.exe command execution (T1059.003)")
+
+    # T1021.002: dò quét chia sẻ SMB từ xa (net view \\, \ipc$, \admin$).
+    if "net view \\\\" in normalized or any(sh in behavior_text for sh in ("\\ipc$", "\\admin$", "\\c$")):
+        score += 60
+        reasons.append("SMB share reconnaissance indicator (T1021.002)")
+
+    # T1046: quét cổng mạng (Test-NetConnection / TcpClient).
+    if any(ps in behavior_text for ps in ("test-netconnection", "net.sockets.tcpclient")):
+        score += 45
+        reasons.append("network port scanning indicator (T1046)")
 
     return score, reasons
 
@@ -256,15 +271,23 @@ class SequenceCorrelator:
                 current.fields.get("DestAddress"),
                 current.fields.get("DestinationPort"),
                 current.fields.get("DestPort"),
+                current.fields.get("Application"),
+                current.fields.get("ShareName"),
+                current.fields.get("RelativeTargetName"),
             )
             if value
         ).lower()
         if current.event_id in {1102, 4719}:
             score += 80
             reasons.append(f"high-impact audit event {current.event_id}")
-        if current.event_id in {1116, 1117, 7045, 4698, 4702}:
+        if current.event_id in {1116, 1117, 7045, 4697, 4698, 4702}:
             score += 65
             reasons.append(f"persistence or malware event {current.event_id}")
+        if current.event_id in {5140, 5145}:
+            share_name = (current.fields.get("ShareName") or "").lower()
+            if any(s in share_name for s in ("\\ipc$", "\\admin$", "\\c$")):
+                score += 60
+                reasons.append(f"remote SMB administrative share access ({share_name})")
         if {4624, 4688}.issubset(event_ids):
             score += 35
             reasons.append("login followed by process creation")
@@ -295,16 +318,29 @@ class SequenceCorrelator:
                 score += 60
                 reasons.append("registry persistence key modification")
         if current.event_id in {3, 5156}:
+            dest_ip = (current.fields.get("DestinationIp") or current.fields.get("DestAddress") or "").strip()
             dest_port = (current.fields.get("DestinationPort") or current.fields.get("DestPort") or "").strip()
             image_val = (current.executable or current.fields.get("Application") or "").lower()
             suspicious_ports = {"4444", "5555", "1337", "8443", "5985", "5986"}
             lolbin_net = ("powershell", "cmd.exe", "certutil", "rundll32", "mshta", "regsvr32", "bitsadmin")
-            if dest_port in suspicious_ports:
-                score += 60
-                reasons.append(f"suspicious outbound/C2 port connection ({dest_port})")
-            elif any(tok in image_val for tok in lolbin_net):
-                score += 45
-                reasons.append("script or LOLBin network connection")
+            if dest_ip not in {"127.0.0.1", "::1"}:
+                if dest_port in suspicious_ports:
+                    score += 60
+                    reasons.append(f"suspicious outbound/C2 port connection ({dest_port})")
+                elif any(tok in image_val for tok in lolbin_net):
+                    score += 45
+                    reasons.append("script or LOLBin network connection")
+                scanned_ports = {
+                    (ev_item.fields.get("DestinationPort") or ev_item.fields.get("DestPort") or "").strip()
+                    for ev_item in events
+                    if ev_item.event_id in {3, 5156}
+                    and (ev_item.fields.get("DestinationIp") or ev_item.fields.get("DestAddress") or "").strip()
+                    not in {"127.0.0.1", "::1"}
+                }
+                scanned_ports.discard("")
+                if len(scanned_ports) >= 4:
+                    score += 60
+                    reasons.append(f"network port scan across {len(scanned_ports)} destination ports (T1046)")
         if any(token in behavior_text for token in ("-enc", "encodedcommand", "invoke-expression")):
             score += 50
             reasons.append("encoded or obfuscated execution behavior")

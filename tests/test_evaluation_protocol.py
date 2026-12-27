@@ -53,6 +53,27 @@ def test_labeled_protocol_reproduces_fixture_metrics(tmp_path):
     assert report.metrics.f1 == 1.0
 
 
+def test_labeled_protocol_supports_utf8_bom_and_red_handoff_is_malicious(tmp_path):
+    handoff = tmp_path / "blue_handoff_cases.jsonl"
+    handoff.write_text(
+        json.dumps({
+            "case_id": "atomic-T1059-001",
+            "is_malicious": True,
+            "events": [{
+                "timestamp": "2026-12-26T11:18:01Z",
+                "event_id": 4688,
+                "fields": {"SubjectUserName": "pc1", "CommandLine": "powershell.exe -EncodedCommand SQBFAFgA"},
+            }],
+        }) + "\n",
+        encoding="utf-8-sig",
+    )
+    loaded = load_labeled_cases(handoff)
+    assert len(loaded) == 1
+    assert loaded[0].expected_detected is True
+    rep = evaluate_cases(loaded)
+    assert rep.metrics.true_positive == 1
+
+
 def test_compare_methods_uses_the_same_ground_truth():
     expected = [True, False, True, False]
 

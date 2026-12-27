@@ -860,6 +860,7 @@ export function renderAudit(container, state, actions) {
       </div>
       <div class="gb-page-actions">
         <button class="gb-btn gb-btn-danger" id="au-approve-block">🛡️ ${esc(t("approve_block"))}</button>
+        <button class="gb-btn gb-btn-warn" id="au-unblock-ip">🔓 Unblock IP</button>
         <button class="gb-btn gb-btn-success" id="au-verify">🔒 ${esc(t("verify_chain"))}</button>
         <button class="gb-btn" id="au-refresh">↺ ${esc(t("refresh"))}</button>
       </div>
@@ -909,6 +910,7 @@ export function renderAudit(container, state, actions) {
   `;
 
   container.querySelector("#au-approve-block")?.addEventListener("click", () => promptBlockIpModal(actions));
+  container.querySelector("#au-unblock-ip")?.addEventListener("click", () => promptUnblockIpModal(state, actions));
   container.querySelector("#au-verify")?.addEventListener("click", () => actions.verifyAudit());
   container.querySelector("#au-refresh")?.addEventListener("click", () => actions.refreshAudit());
   container.querySelectorAll("[data-au-idx]").forEach((row) => {

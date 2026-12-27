@@ -1390,7 +1390,15 @@ class GlobalBanConsoleService:
             enforcer.rollback_manager.record(
                 ip_obj, BlockResult(live_active, (), "restored_from_console")
             )
-        res = enforcer.rollback_ip(ip_obj, approved=True)
+        try:
+            res = enforcer.rollback_ip(ip_obj, approved=True)
+        except subprocess.CalledProcessError as exc:
+            err_msg = (exc.stderr or exc.stdout or str(exc)).strip()
+            res = BlockResult(
+                False,
+                tuple(str(p).replace("{ip}", str(ip_obj)) for p in enforcer._blocker._rollback_command_template or ()),  # type: ignore[attr-defined]
+                f"Rule already absent or not matched in Windows Firewall ({err_msg[:120]})",
+            )
         audit.record(
             "ip_rollback_executed",
             action_type="rollback_ip",

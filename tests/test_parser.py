@@ -73,3 +73,22 @@ def test_parse_windows_event_keeps_host_and_process_fields():
         assert event.process_id == "1234"
         assert event.parent_process_id == "1000"
         assert event.executable.endswith("cmd.exe")
+
+
+def test_parse_windows_event_rejects_xxe_doctype_and_extracts_smb_fields():
+        xxe = """<!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///c:/windows/win.ini">]>
+        <Event><System><EventID>4688</EventID></System><EventData><Data Name="CommandLine">&xxe;</Data></EventData></Event>"""
+        assert parse_windows_security_event(xxe) is None
+        assert parse_windows_event(xxe) is None
+
+        smb = parse_windows_security_event(
+                """<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+                    <System><Provider Name="Microsoft-Windows-Security-Auditing" /><EventID>5140</EventID></System>
+                    <EventData><Data Name="SubjectUserName">redtest</Data>
+                        <Data Name="IpAddress">192.168.52.134</Data>
+                        <Data Name="ShareName">\\\\*\\IPC$</Data></EventData>
+                </Event>"""
+        )
+        assert smb is not None
+        assert smb.fields["ShareName"] == "\\\\*\\IPC$"
+

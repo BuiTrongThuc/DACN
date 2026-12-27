@@ -7,5 +7,5 @@ if errorlevel 1 (
     exit /b 0
 )
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\setup_host_vmware_bridge.ps1"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\enable_attack_telemetry.ps1"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\enable_attack_telemetry.ps1" -IncludeNetwork
 pause

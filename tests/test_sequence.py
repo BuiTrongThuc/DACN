@@ -193,3 +193,29 @@ def test_single_benign_discovery_command_does_not_alert():
     start = datetime(2026, 12, 27, tzinfo=timezone.utc)
     detector = SequenceCorrelator(window_seconds=300)
     assert detector.add(make_event(4103, start, ContextInfo=_ps_context("powershell.exe -Command ipconfig /all"))) is None
+
+
+def test_smb_admin_share_and_port_scan_trigger_detection():
+    start = datetime(2026, 12, 27, tzinfo=timezone.utc)
+    detector = SequenceCorrelator(window_seconds=300)
+
+    smb_cand = detector.add(make_event(
+        5140, start,
+        SubjectUserName="redtest",
+        IpAddress="192.168.52.134",
+        ShareName="\\\\*\\IPC$",
+    ))
+    assert smb_cand is not None and smb_cand.score >= 60
+
+    scan_detector = SequenceCorrelator(window_seconds=300)
+    last = None
+    for idx, port in enumerate((22, 80, 443, 445)):
+        last = scan_detector.add(make_event(
+            5156, start + timedelta(seconds=idx),
+            Application="python.exe",
+            DestAddress="192.168.52.135",
+            DestPort=str(port),
+        ))
+    assert last is not None and last.score >= 60
+    assert any("T1046" in reason for reason in last.reasons)
+

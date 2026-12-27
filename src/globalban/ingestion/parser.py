@@ -21,6 +21,19 @@ _SYSLOG_PREFIX = re.compile(
 )
 
 
+def _safe_parse_xml(raw: str) -> ET.Element | None:
+    """Parse untrusted Windows Event XML safely, rejecting DOCTYPE/ENTITY declarations."""
+    if not raw or len(raw) > 262_144:
+        return None
+    upper = raw.upper()
+    if "<!DOCTYPE" in upper or "<!ENTITY" in upper:
+        return None
+    try:
+        return ET.fromstring(raw)
+    except ET.ParseError:
+        return None
+
+
 def _windows_value(root: ET.Element, name: str) -> str | None:
     for element in root.iter():
         local_name = element.tag.rsplit("}", 1)[-1]
@@ -34,9 +47,8 @@ def _windows_value(root: ET.Element, name: str) -> str | None:
 
 def parse_windows_event(raw: str, *, now: datetime | None = None) -> AuthEvent | None:
     """Parse a Windows Security Event 4625 XML record without forwarding raw data."""
-    try:
-        root = ET.fromstring(raw)
-    except ET.ParseError:
+    root = _safe_parse_xml(raw)
+    if root is None:
         return None
     if _windows_value(root, "EventID") != "4625":
         return None
@@ -68,10 +80,12 @@ def parse_windows_security_event(
     raw: str, *, now: datetime | None = None
 ) -> WindowsEvent | None:
     """Parse a Windows Event XML record into safe structured fields."""
+    root = _safe_parse_xml(raw)
+    if root is None:
+        return None
     try:
-        root = ET.fromstring(raw)
         event_id = int(_windows_value(root, "EventID") or "")
-    except (ET.ParseError, TypeError, ValueError):
+    except (TypeError, ValueError):
         return None
     provider = "unknown"
     host = ""
@@ -107,6 +121,7 @@ def parse_windows_security_event(
                 "ParentCommandLine", "ProcessName", "Threat Name", "Path",
                 "User", "SourceAddress", "DestAddress", "DestPort",
                 "ContextInfo", "Payload",
+                "ShareName", "RelativeTargetName", "Application", "ObjectName", "SourcePort",
             }:
                 # ContextInfo/Payload (PowerShell 4100/4103) chứa "Host Application" =
                 # dòng lệnh thật; giới hạn độ dài để tránh XML quá lớn làm phình bộ nhớ.

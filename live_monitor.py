@@ -124,6 +124,10 @@ def _safe_ip(value: str | None) -> IPv4Address | IPv6Address | None:
 
 
 def _is_internal_poll_noise(ev: WindowsEvent) -> bool:
+    if ev.event_id == 5156:
+        dest = (ev.fields.get("DestAddress") or ev.fields.get("DestinationIp") or "").strip()
+        if dest in {"127.0.0.1", "::1"}:
+            return True
     cmd_check = ev.command_line or ""
     return any(marker in cmd_check for marker in _INTERNAL_POLL_MARKERS)
 
@@ -353,10 +357,18 @@ class LiveMonitorEngine:
             if display_host:
                 self.host_counter[display_host] += 1
 
-            interesting_ids = {4688, 4104, 4625, 4624, 4720, 4732, 4728, 4698, 7045, 1102, 5140, 5156, 1116, 1117, 1, 3, 11, 12, 13, 23}
+            interesting_ids = {4688, 4104, 4625, 4624, 4720, 4732, 4728, 4698, 4699, 7045, 1102, 5140, 5145, 5156, 1116, 1117, 1, 3, 11, 12, 13, 23}
             if is_remote or ev.event_id in interesting_ids:
-                detail = ev.command_line or ev.executable or (
-                    f"source_ip={ev.source_ip}" if ev.source_ip else ""
+                dest_ip = ev.fields.get("DestAddress") or ev.fields.get("DestinationIp") or ""
+                dest_port = ev.fields.get("DestPort") or ev.fields.get("DestinationPort") or ""
+                net_detail = f"{dest_ip}:{dest_port}" if dest_ip and dest_port else dest_ip
+                detail = (
+                    ev.command_line
+                    or ev.executable
+                    or ev.fields.get("TargetFilename")
+                    or ev.fields.get("ShareName")
+                    or net_detail
+                    or (f"source_ip={ev.source_ip}" if ev.source_ip else "")
                 )
                 ev_mitre = infer_mitre_attack((ev,))
                 ev_badge = format_mitre_badge(ev_mitre)

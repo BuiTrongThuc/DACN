@@ -44,17 +44,23 @@ class EvaluationReport:
 
 def load_labeled_cases(path: Path) -> tuple[LabeledCase, ...]:
     cases: list[LabeledCase] = []
-    with path.open("r", encoding="utf-8") as handle:
+    with path.open("r", encoding="utf-8-sig") as handle:
         for line_number, line in enumerate(handle, 1):
             if not line.strip():
                 continue
             try:
                 payload = json.loads(line)
                 events = tuple(_event_from_dict(item) for item in payload["events"])
+                if "expected_detected" in payload:
+                    expected = bool(payload["expected_detected"])
+                elif "is_malicious" in payload:
+                    expected = bool(payload["is_malicious"])
+                else:
+                    raise KeyError("expected_detected")
                 cases.append(
                     LabeledCase(
                         case_id=str(payload["case_id"]),
-                        expected_detected=bool(payload["expected_detected"]),
+                        expected_detected=expected,
                         events=events,
                     )
                 )
@@ -95,7 +101,7 @@ def evaluate_cases(
 def _event_from_dict(payload: Any) -> WindowsEvent:
     if not isinstance(payload, dict):
         raise TypeError("event must be an object")
-    timestamp = datetime.fromisoformat(str(payload["timestamp"]))
+    timestamp = datetime.fromisoformat(str(payload["timestamp"]).replace("Z", "+00:00"))
     fields = payload.get("fields", {})
     if not isinstance(fields, dict):
         raise TypeError("event fields must be an object")
