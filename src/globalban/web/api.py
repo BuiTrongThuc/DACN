@@ -35,6 +35,10 @@ class ThemePayload(BaseModel):
     theme: str
 
 
+class ResetWorkspacePayload(BaseModel):
+    clear_audit: bool = True
+
+
 class AISettingsPayload(BaseModel):
     enabled: bool = True
     model: str = ""
@@ -162,6 +166,11 @@ def create_web_app(
     @app.post("/api/monitor/clear-logs", dependencies=[Depends(verify_api_token)])
     def clear_monitor_logs() -> dict[str, Any]:
         return service.clear_monitor_logs()
+
+    @app.post("/api/workspace/reset", dependencies=[Depends(verify_api_token)])
+    def reset_workspace(payload: ResetWorkspacePayload | None = None) -> dict[str, Any]:
+        clear_audit = True if payload is None else bool(payload.clear_audit)
+        return service.reset_workspace(clear_audit=clear_audit)
 
     @app.post("/api/config/live-mode", dependencies=[Depends(verify_api_token)])
     def set_live_mode(payload: LiveModePayload) -> dict[str, Any]:

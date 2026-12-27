@@ -342,3 +342,42 @@ def test_real_llm_consensus_judge_invoked_when_enabled(tmp_path: Path, monkeypat
     assert resp.mode == "local_llm_react"
     assert len(resp.judge_models) >= 2
     assert any(jm in called_models for jm in resp.judge_models)
+
+
+def test_copilot_propagates_mitre_ids_from_file_watcher_alerts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GLOBALBAN_DISABLE_LOCAL_LLM_NETWORK", "1")
+    alerts_file = tmp_path / "alerts.jsonl"
+    alerts_file.write_text(
+        json.dumps(
+            {
+                "timestamp": "2026-12-27T14:21:00Z",
+                "event": "LIVE_ALERT",
+                "event_record_id": "REC-11",
+                "host": "DESKTOP-3K305I1",
+                "username": "MAIN",
+                "score": 85,
+                "severity": "HIGH",
+                "event_ids": [11],
+                "mitre_attack": ["T1105", "T1036.007"],
+                "reasons": [
+                    "[MITRE: T1105 (Ingress Tool Transfer)]",
+                    "Phát hiện file giả mạo phần mở rộng kép: invoice.pdf.exe",
+                ],
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    baseline_file = tmp_path / "baseline.json"
+    baseline_file.write_text(json.dumps({"total": 100, "frozen": True}), encoding="utf-8")
+
+    agent = NaturalLanguageAgent(alerts_path=alerts_file, baseline_path=baseline_file)
+    resp = agent.ask("Hôm nay có hành vi gì bất thường không?")
+    assert "T1105" in resp.mitre_techniques
+    assert "T1036.007" in resp.mitre_techniques
+    assert "T1105" in resp.answer
+    assert "Chưa ánh xạ mã cố định" not in resp.answer
+

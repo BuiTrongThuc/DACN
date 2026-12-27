@@ -382,9 +382,12 @@ def scan_bytes(
     is_pe_binary = sample_bytes.startswith(b"MZ")
     is_risky_type = ext in _RISKY_EXEC_EXTS or ext in _RISKY_SCRIPT_EXTS or is_pe_binary
     in_startup = "\\start menu\\programs\\startup\\" in path_lower
-    in_staging = any(
+    # Only flag extension-only drops in user-facing drop dirs (Downloads/Desktop/Public).
+    # High-churn system temp dirs (%TEMP% / AppData) require a real malicious indicator
+    # (SHA-256 IOC, YARA rule match, double-extension, or MOTW ZoneId >= 3) to avoid FPs.
+    in_user_drop_dir = any(
         d in path_lower
-        for d in ("\\downloads\\", "\\users\\public\\", "\\temp\\", "\\desktop\\", "\\appdata\\")
+        for d in ("\\downloads\\", "\\users\\public\\", "\\desktop\\")
     )
 
     if is_risky_type and in_startup:
@@ -402,7 +405,7 @@ def scan_bytes(
         mitre_list.append("T1105")
         origin_info = f" từ {host_url}" if host_url else f" (ZoneId={zone_id})"
         reasons.append(f"File thực thi/script vừa tải qua mạng{origin_info}: {p.name}")
-    elif is_risky_type and in_staging and (ext in _RISKY_EXEC_EXTS or ext in {".ps1", ".hta", ".vbs", ".scr", ".bat", ".cmd"}):
+    elif is_risky_type and in_user_drop_dir and (ext in _RISKY_EXEC_EXTS or ext in {".ps1", ".hta", ".vbs", ".scr", ".bat", ".cmd"}):
         score = max(score, 65)
         if not threat_name:
             threat_name = "Suspicious Payload Dropped in Staging Directory"

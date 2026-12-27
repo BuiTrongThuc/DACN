@@ -43,6 +43,10 @@ exit 0
 
 
 _WARNED_UNAVAILABLE_CHANNELS: set[str] = set()
+_OPTIONAL_CHANNELS = (
+    "Microsoft-Windows-Sysmon/Operational",
+    "Microsoft-Windows-Windows Defender/Operational",
+)
 
 
 def read_windows_events(
@@ -86,6 +90,12 @@ def read_windows_events(
             if cleaned_err in _WARNED_UNAVAILABLE_CHANNELS:
                 continue
             _WARNED_UNAVAILABLE_CHANNELS.add(cleaned_err)
+            if any(opt in cleaned_err for opt in _OPTIONAL_CHANNELS):
+                logger.info(
+                    "Optional Windows Event channel not installed on this host (continuing with active channels): %s",
+                    cleaned_err.removeprefix("GlobalBan channel unavailable:").strip(),
+                )
+                continue
         logger.warning(cleaned_err)
     records: list[str] = []
     for line in result.stdout.splitlines():

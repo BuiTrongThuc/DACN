@@ -921,6 +921,26 @@ class NaturalLanguageAgent:
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             return {"exists": False, "total": 0, "frozen": False, "profiles": []}
 
+    @staticmethod
+    def _extract_record_mitre_ids(record: dict[str, Any], text_hint: str = "") -> str:
+        """Collect MITRE ATT&CK IDs from explicit mitre_attack field and embedded [MITRE: Txxxx] tags."""
+        ids: list[str] = []
+        raw_mitre = record.get("mitre_attack")
+        if isinstance(raw_mitre, list):
+            for item in raw_mitre:
+                clean = str(item or "").strip().upper()
+                if clean:
+                    ids.append(clean)
+        elif isinstance(raw_mitre, str) and raw_mitre.strip():
+            for part in raw_mitre.split(","):
+                clean = part.strip().upper()
+                if clean:
+                    ids.append(clean)
+        if text_hint:
+            for match in re.findall(r"\bT1\d{3}(?:\.\d{3})?\b", text_hint, flags=re.IGNORECASE):
+                ids.append(match.upper())
+        return ", ".join(dict.fromkeys(ids))
+
     def _build_synthetic_windows_events(
         self,
         query: str,
@@ -933,22 +953,26 @@ class NaturalLanguageAgent:
             eids = alert.get("event_ids") or [4688]
             raw_reasons = " ; ".join(str(r) for r in (alert.get("reasons") or []))
             safe_reasons, _ = sanitize_untrusted_log_text(raw_reasons)
+            mitre_str = self._extract_record_mitre_ids(alert, raw_reasons)
             for eid in eids[:3]:
                 try:
                     eid_int = int(eid)
                 except (ValueError, TypeError):
                     eid_int = 4688
+                fields: dict[str, str] = {
+                    "SubjectUserName": str(alert.get("username") or "unknown"),
+                    "CommandLine": f"{safe_reasons} {query}",
+                    "EventRecordID": str(alert.get("event_record_id") or ""),
+                }
+                if mitre_str:
+                    fields["MitreTechniques"] = mitre_str
                 synthetic_events.append(
                     WindowsEvent(
                         timestamp=now,
                         event_id=eid_int,
                         provider="Microsoft-Windows-Security-Auditing",
                         host=str(alert.get("host") or "WINDOWS-HOST"),
-                        fields={
-                            "SubjectUserName": str(alert.get("username") or "unknown"),
-                            "CommandLine": f"{safe_reasons} {query}",
-                            "EventRecordID": str(alert.get("event_record_id") or ""),
-                        },
+                        fields=fields,
                     )
                 )
         for ev in events[-5:]:
@@ -956,18 +980,23 @@ class NaturalLanguageAgent:
                 eid_int = int(ev.get("event_id", 4688))
             except (ValueError, TypeError):
                 eid_int = 4688
-            safe_detail, _ = sanitize_untrusted_log_text(str(ev.get("detail") or ""))
+            raw_detail = str(ev.get("detail") or "")
+            safe_detail, _ = sanitize_untrusted_log_text(raw_detail)
+            mitre_str = self._extract_record_mitre_ids(ev, raw_detail)
+            fields = {
+                "SubjectUserName": str(ev.get("username") or "unknown"),
+                "CommandLine": f"{safe_detail} {query}",
+                "EventRecordID": str(ev.get("event_record_id") or ""),
+            }
+            if mitre_str:
+                fields["MitreTechniques"] = mitre_str
             synthetic_events.append(
                 WindowsEvent(
                     timestamp=now,
                     event_id=eid_int,
                     provider="Microsoft-Windows-Security-Auditing",
                     host=str(ev.get("host") or "WINDOWS-HOST"),
-                    fields={
-                        "SubjectUserName": str(ev.get("username") or "unknown"),
-                        "CommandLine": f"{safe_detail} {query}",
-                        "EventRecordID": str(ev.get("event_record_id") or ""),
-                    },
+                    fields=fields,
                 )
             )
         if not synthetic_events:

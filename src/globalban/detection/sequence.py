@@ -293,6 +293,8 @@ class SequenceCorrelator:
                     reasons.append(
                         f"static malware delivery detected: {current.fields.get('Threat Name') or current.fields.get('TargetFilename') or 'file'}"
                     )
+                # Preserve calibrated FileDeliveryWatcher score without double-counting EventID 11 / staging path bonuses.
+                return min(score, 100), reasons
         if current.event_id in {1102, 4719}:
             score += 80
             reasons.append(f"high-impact audit event {current.event_id}")

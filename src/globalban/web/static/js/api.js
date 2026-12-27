@@ -15,7 +15,7 @@ async function request(path, options = {}) {
   if (options.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, { cache: "no-store", ...options, headers });
   const text = await res.text();
   let data = {};
   if (text) {
@@ -36,6 +36,8 @@ export const api = {
   startMonitor: () => request("/api/monitor/start", { method: "POST" }),
   stopMonitor: () => request("/api/monitor/stop", { method: "POST" }),
   clearMonitorLogs: () => request("/api/monitor/clear-logs", { method: "POST" }),
+  resetWorkspace: (clear_audit = true) =>
+    request("/api/workspace/reset", { method: "POST", body: JSON.stringify({ clear_audit }) }),
 
   setLiveMode: (enabled) => request("/api/config/live-mode", { method: "POST", body: JSON.stringify({ enabled }) }),
   setLanguage: (language) => request("/api/config/language", { method: "POST", body: JSON.stringify({ language }) }),

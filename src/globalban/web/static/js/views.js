@@ -77,6 +77,7 @@ export function renderOverview(container, state, actions) {
       <div class="gb-page-actions">
         <span class="gb-pill gb-pill-neutral mono">${esc(mon.config_path || "config/config.yaml")}</span>
         <button class="gb-btn gb-btn-sm" id="ov-open-triage">${esc(t("nav_triage"))}</button>
+        <button class="gb-btn gb-btn-sm" id="ov-refresh" type="button">↺ ${esc(t("refresh"))}</button>
       </div>
     </div>
 
@@ -242,6 +243,7 @@ export function renderOverview(container, state, actions) {
   `;
 
   container.querySelector("#ov-open-triage")?.addEventListener("click", () => actions.navigate("triage"));
+  container.querySelector("#ov-refresh")?.addEventListener("click", (e) => actions.resetWorkspace(e.currentTarget));
   container.querySelector("#ov-open-benchmark")?.addEventListener("click", () => actions.navigate("benchmark"));
   container.querySelectorAll("[data-stage-route]").forEach((btn) => {
     const route = btn.getAttribute("data-stage-route");
@@ -425,7 +427,7 @@ export function renderTriage(container, state, actions) {
 
   container.querySelector("#tr-toggle-live")?.addEventListener("click", () => actions.toggleLiveMonitor(Boolean(data.running)));
   container.querySelector("#tr-unblock-red")?.addEventListener("click", () => promptUnblockIpModal(state, actions));
-  container.querySelector("#tr-refresh")?.addEventListener("click", () => actions.refreshLive());
+  container.querySelector("#tr-refresh")?.addEventListener("click", (e) => actions.resetWorkspace(e.currentTarget));
   container.querySelectorAll("[data-tr-sev]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.triageSeverity = btn.getAttribute("data-tr-sev") || "";
@@ -782,7 +784,7 @@ export function renderPrevention(container, state, actions) {
   container.querySelector("#pv-fw-check")?.addEventListener("click", () => actions.checkFirewall());
   container.querySelector("#pv-approve-block")?.addEventListener("click", () => promptBlockIpModal(actions));
   container.querySelector("#pv-unblock-ip")?.addEventListener("click", () => promptUnblockIpModal(state, actions));
-  container.querySelector("#pv-refresh")?.addEventListener("click", () => actions.refreshPrevention());
+  container.querySelector("#pv-refresh")?.addEventListener("click", (e) => actions.resetWorkspace(e.currentTarget));
   container.querySelector("#pv-mech-all")?.addEventListener("click", () => {
     state.prevAction = "";
     actions.refreshPrevention();
@@ -912,7 +914,7 @@ export function renderAudit(container, state, actions) {
   container.querySelector("#au-approve-block")?.addEventListener("click", () => promptBlockIpModal(actions));
   container.querySelector("#au-unblock-ip")?.addEventListener("click", () => promptUnblockIpModal(state, actions));
   container.querySelector("#au-verify")?.addEventListener("click", () => actions.verifyAudit());
-  container.querySelector("#au-refresh")?.addEventListener("click", () => actions.refreshAudit());
+  container.querySelector("#au-refresh")?.addEventListener("click", (e) => actions.resetWorkspace(e.currentTarget));
   container.querySelectorAll("[data-au-idx]").forEach((row) => {
     row.addEventListener("click", () => {
       const r = records[Number(row.getAttribute("data-au-idx"))];
@@ -1014,7 +1016,7 @@ export function renderTelemetry(container, state, actions) {
     </section>
   `;
 
-  container.querySelector("#tl-refresh")?.addEventListener("click", () => actions.refreshTelemetry());
+  container.querySelector("#tl-refresh")?.addEventListener("click", (e) => actions.resetWorkspace(e.currentTarget));
 }
 
 /* ==========================================================================

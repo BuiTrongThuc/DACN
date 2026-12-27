@@ -73,7 +73,10 @@ document.addEventListener("keydown", (e) => {
 
 const toastStack = document.getElementById("toast-container");
 
-export function showToast(message, tone = "info", durationMs = 3600) {
+export function showToast(message, tone = "info", durationMs = 3200) {
+  while (toastStack.children.length >= 3) {
+    toastStack.firstElementChild?.remove();
+  }
   const el = document.createElement("div");
   el.className = `gb-toast is-${tone}`;
   el.textContent = message;

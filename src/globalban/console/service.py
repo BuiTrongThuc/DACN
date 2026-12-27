@@ -81,6 +81,30 @@ def _format_location_display(host: str | None, username: str | None) -> str:
     return f"{h} ({u})"
 
 
+_NON_SOURCE_EXTS = (".exe", ".ps1", ".bat", ".cmd", ".dll", ".vbs", ".py", ".js", ".hta", ".msi")
+
+
+def _normalize_telemetry_source(raw: str | None) -> str | None:
+    """Validate and normalize a source IP/host for TOP SOURCE IPS telemetry (rejects PIDs/process names)."""
+    val = str(raw or "").strip().strip(",;()[]")
+    if not val or val.lower() in {"-", "unknown", "none", "null", "n/a", "file_watcher"}:
+        return None
+    if val.lower() == "local":
+        return "127.0.0.1"
+    if val.isdigit():
+        return None
+    low = val.lower()
+    if any(low.endswith(ext) for ext in _NON_SOURCE_EXTS):
+        return None
+    try:
+        return str(ip_address(val))
+    except ValueError:
+        pass
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{1,62}", val) and not val.startswith("."):
+        return val
+    return None
+
+
 def _format_local_timestamp(value: object) -> str:
     raw = str(value or "").strip()
     if not raw:
@@ -242,6 +266,7 @@ class GlobalBanConsoleService:
         self._language = "vi"
         self._theme = "dark"
         self._live_mode = False
+        self._workspace_reset_zero = False
         self._status_key = "stopped"
         self._status_detail: str | None = None
         self._started_at: float | None = None
@@ -631,7 +656,7 @@ class GlobalBanConsoleService:
         live_alerts: list[dict[str, Any]] = []
         live_events: list[dict[str, Any]] = []
         try:
-            for line in alerts_file.read_text(encoding="utf-8", errors="replace").splitlines()[-500:]:
+            for line in alerts_file.read_text(encoding="utf-8", errors="replace").splitlines():
                 line = line.strip()
                 if not line:
                     continue
@@ -650,11 +675,17 @@ class GlobalBanConsoleService:
         except OSError:
             return
 
-        self._event_count = max(self._event_count, baseline_total + len(live_events))
-        if live_alerts:
-            self._alert_count = max(self._alert_count, len(live_alerts))
-            self._prevented_count = sum(1 for a in live_alerts if _prevention_status_pure(a)[1])
-            self._critical_count = sum(1 for a in live_alerts if str(a.get("severity", "")).upper() == "CRITICAL")
+        # Single Source of Truth: đồng bộ chính xác 100% giữa Overview, Sidebar Badge, Live Triage và Telemetry
+        live_total_events = max(len(live_events), len(live_alerts))
+        if self._workspace_reset_zero:
+            self._event_count = live_total_events
+        else:
+            self._event_count = baseline_total + live_total_events
+        self._alert_count = len(live_alerts)
+        self._prevented_count = sum(1 for a in live_alerts if _prevention_status_pure(a)[1])
+        self._critical_count = sum(
+            1 for a in live_alerts if str(a.get("severity", "")).upper() == "CRITICAL"
+        )
 
         fresh_sources: Counter[str] = Counter()
         merged_rows: list[dict[str, Any]] = []
@@ -687,7 +718,9 @@ class GlobalBanConsoleService:
                     "raw": alert,
                 }
             )
-            fresh_sources[src_ip] += 1
+            norm_src = _normalize_telemetry_source(src_ip)
+            if norm_src:
+                fresh_sources[norm_src] += 1
         noise_ids = {"40961", "40962", "53504"}
         signal_events = [e for e in live_events if str(e.get("event_id") or "") not in noise_ids]
         ev_source = signal_events[-20:] if signal_events else live_events[-15:]
@@ -696,7 +729,8 @@ class GlobalBanConsoleService:
             eid_str = str(ev.get("event_id") or "-")
             host = str(ev.get("host") or "WINDOWS-HOST")
             user = str(ev.get("username") or "").strip() or "-"
-            src = str(ev.get("source_channel") or "").replace("remote:", "") or "127.0.0.1"
+            raw_chan = str(ev.get("source_channel") or "").replace("remote:", "")
+            src = _normalize_telemetry_source(raw_chan) or "127.0.0.1"
             merged_rows.append(
                 {
                     "id": f"ws-ev-{idx}-{eid_str}-{ts_short}",
@@ -713,12 +747,16 @@ class GlobalBanConsoleService:
                 }
             )
             fresh_sources[src] += 1
-        if fresh_sources:
-            for k, v in fresh_sources.items():
-                if self._source_counts[k] < v:
-                    self._source_counts[k] = v
-        if merged_rows:
+        if self._workspace_reset_zero or fresh_sources:
+            self._source_counts = fresh_sources
             self._event_rows = merged_rows[:50]
+        else:
+            # Prune any non-IP/non-host noise that might have been added earlier
+            self._source_counts = Counter(
+                {k: v for k, v in self._source_counts.items() if _normalize_telemetry_source(k) is not None}
+            )
+            if merged_rows:
+                self._event_rows = merged_rows[:50]
 
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -945,13 +983,8 @@ class GlobalBanConsoleService:
                     entry = {"text": line, "level": _classify_log_level(line)}
                     self._log_lines.append(entry)
                     self._log_lines = self._log_lines[-400:]
-                    self._event_count += int(
-                        "Windows event observed" in line
-                        or "Windows failed logon observed" in line
-                        or "Suspicious Windows event" in line
-                    )
-                    self._alert_count += int("WARNING" in line or "risk" in line.lower())
                     self._ingest_line_locked(line)
+                    self._refresh_workspace_telemetry()
                 self._publish_event("log", entry)
         rc = proc.wait()
         snap: dict[str, Any] | None = None
@@ -973,17 +1006,20 @@ class GlobalBanConsoleService:
         ):
             return
         event_match = re.search(r"(?:id|event_id|event)=([0-9]+)", line, re.IGNORECASE)
-        source_match = re.search(r"(?:source|source_network|target)=([0-9a-fA-F:./-]+|[^\s]+)", line)
+        source_match = re.search(r"(?:source_network|source_ip|source)=([0-9a-fA-F:./-]+|[^\s]+)", line)
         user_match = re.search(r"user(?:name)?=([^ )]+)", line, re.IGNORECASE)
         event_id = event_match.group(1) if event_match else ("AUTO" if "AUTO-PREVENTED" in line else "-")
-        source = source_match.group(1) if source_match else "-"
+        raw_source = source_match.group(1) if source_match else ""
+        clean_source = _normalize_telemetry_source(raw_source)
+        source = clean_source or "127.0.0.1"
         user = user_match.group(1) if user_match else "-"
         severity = (
             "PREVENTED"
             if "AUTO-PREVENTED" in line
             else ("ALERT" if "Suspicious" in line or "WARNING" in line else "EVENT")
         )
-        self._source_counts[source] += 1
+        if clean_source is not None:
+            self._source_counts[clean_source] += 1
         self._event_rows.insert(
             0,
             {
@@ -1018,6 +1054,46 @@ class GlobalBanConsoleService:
             self._log_lines.clear()
             self._event_rows.clear()
             self._source_counts.clear()
+            snap = self.get_snapshot()
+        self._publish_event("snapshot", snap)
+        return snap
+
+    def reset_workspace(self, *, clear_audit: bool = True) -> dict[str, Any]:
+        """Clear live alerts, recent telemetry rows, counters, and (optionally) audit log for a clean session."""
+        with self._lock:
+            self._workspace_reset_zero = True
+            self._event_count = 0
+            self._alert_count = 0
+            self._prevented_count = 0
+            self._critical_count = 0
+            self._event_rows.clear()
+            self._source_counts.clear()
+            ts_now = time.strftime("%H:%M:%S")
+            self._log_lines = [
+                {
+                    "text": f"[{ts_now}] Đã làm mới & xóa sạch dữ liệu phiên cũ (giữ nguyên UEBA Baseline & Benchmark) — sẵn sàng nhận sự kiện mới.",
+                    "level": "react_ok",
+                }
+            ]
+            alerts_file = self._live_alerts_path()
+            try:
+                alerts_file.parent.mkdir(parents=True, exist_ok=True)
+                alerts_file.write_text("", encoding="utf-8")
+            except OSError:
+                pass
+            if clear_audit:
+                audit_file = self._audit_path()
+                try:
+                    audit_file.parent.mkdir(parents=True, exist_ok=True)
+                    audit_file.write_text("", encoding="utf-8")
+                except OSError:
+                    pass
+                self._fw_status = {
+                    "checked": False,
+                    "ok": False,
+                    "summary": "Chưa kiểm tra",
+                    "rules": [],
+                }
             snap = self.get_snapshot()
         self._publish_event("snapshot", snap)
         return snap
@@ -1170,6 +1246,10 @@ class GlobalBanConsoleService:
             banner = "VMware Bridge: Đang tắt (bật remote_ingest.enabled: true trong config.yaml để nhận log từ VMware)"
 
         live_running = self._live_monitor_process is not None and self._live_monitor_process.poll() is None
+        with self._lock:
+            self._alert_count = total_alerts
+            self._prevented_count = prevented_count
+            self._critical_count = critical_count
         return {
             "running": live_running,
             "status": "ĐANG CHẠY" if live_running else "Chưa chạy",
@@ -1584,6 +1664,7 @@ class GlobalBanConsoleService:
 
     def get_telemetry_data(self) -> dict[str, Any]:
         with self._lock:
+            self._refresh_workspace_telemetry()
             top_sources = [{"ip": ip, "count": cnt} for ip, cnt in self._source_counts.most_common(8)]
             events = list(self._event_rows[:80])
             events_observed = self._event_count

@@ -559,3 +559,86 @@ def test_light_and_dark_theme_switching_and_assets(tmp_path: Path) -> None:
         service.shutdown()
 
 
+def test_telemetry_refresh_reloads_live_alerts_from_disk(tmp_path: Path) -> None:
+    service = _make_service(tmp_path)
+    try:
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+
+        before = client.get("/api/telemetry", headers={"X-GlobalBan-Token": "tok"}).json()
+        assert before["risk_signals"] == 0
+
+        (tmp_path / "globalban-live-alerts.jsonl").write_text(
+            json.dumps(
+                {
+                    "event": "LIVE_ALERT",
+                    "timestamp": "2026-12-27T14:00:00Z",
+                    "severity": "CRITICAL",
+                    "score": 95,
+                    "host": "WIN-RED [192.168.52.134]",
+                    "username": "redtest",
+                    "event_ids": [11],
+                    "reasons": ["EICAR static file detected"],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        after = client.get("/api/telemetry", headers={"X-GlobalBan-Token": "tok"}).json()
+        assert after["risk_signals"] == 1
+        assert after["events_observed"] >= 1
+        assert len(after["events"]) >= 1
+
+        # Verify Overview, Live Red Team, and Telemetry stay 100% synced even if noisy WARNING stdout lines occur
+        service._alert_count = 24  # simulate stale inflated counter
+        ov_sync = client.get("/api/overview", headers={"X-GlobalBan-Token": "tok"}).json()
+        live_sync = client.get("/api/live/alerts", headers={"X-GlobalBan-Token": "tok"}).json()
+        tel_sync = client.get("/api/telemetry", headers={"X-GlobalBan-Token": "tok"}).json()
+        assert ov_sync["kpis"]["alerts_total"] == live_sync["kpis"]["total"] == tel_sync["risk_signals"] == 1
+
+        reset_resp = client.post(
+            "/api/workspace/reset",
+            headers={"X-GlobalBan-Token": "tok"},
+            json={"clear_audit": True},
+        )
+        assert reset_resp.status_code == 200
+        snap_after = reset_resp.json()
+        assert snap_after["kpis"]["events_total"] == 0
+        assert snap_after["kpis"]["alerts_total"] == 0
+        assert snap_after["kpis"]["prevented_total"] == 0
+        assert snap_after["recent_events"] == []
+
+        live_after = client.get("/api/live/alerts", headers={"X-GlobalBan-Token": "tok"}).json()
+        assert live_after["kpis"]["total"] == 0
+        assert live_after["items"] == []
+
+        tel_after = client.get("/api/telemetry", headers={"X-GlobalBan-Token": "tok"}).json()
+        assert tel_after["events_observed"] == 0
+        assert tel_after["risk_signals"] == 0
+        assert tel_after["events"] == []
+    finally:
+        service.shutdown()
+
+
+def test_telemetry_top_sources_filters_out_pids_and_process_names(tmp_path: Path) -> None:
+    service = _make_service(tmp_path)
+    try:
+        # Simulate noisy monitor lines containing target=34 or target=powershell.exe
+        service._ingest_line_locked("AUTO-PREVENTED [terminate_process] target=34 host=WIN-HOST user=main")
+        service._ingest_line_locked("AUTO-PREVENTED [terminate_process] target=powershell.exe host=WIN-HOST user=main")
+        service._ingest_line_locked("Suspicious Windows event id=4625 source_network=192.168.52.134 user=redtest")
+
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+        tel = client.get("/api/telemetry", headers={"X-GlobalBan-Token": "tok"}).json()
+        ips = [item["ip"] for item in tel["top_sources"]]
+        assert "192.168.52.134" in ips
+        assert "34" not in ips
+        assert "powershell.exe" not in ips
+    finally:
+        service.shutdown()
+
+
+
+

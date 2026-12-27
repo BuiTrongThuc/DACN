@@ -149,9 +149,13 @@ function updateChrome() {
     healthLabel.textContent = t("system_ready");
   }
 
-  // Triage badge
+  // Triage badge (luôn đồng bộ giữa Live Red Team và Overview snapshot)
   const triageBadge = document.getElementById("nav-badge-triage");
-  const alertCount = Number(kpis.alerts_total || 0);
+  const alertCount = Number(
+    state.route === "triage" && state.liveData?.kpis?.total != null
+      ? state.liveData.kpis.total
+      : kpis.alerts_total || 0
+  );
   if (alertCount > 0) {
     triageBadge.textContent = alertCount > 99 ? "99+" : String(alertCount);
     triageBadge.classList.remove("is-hidden");
@@ -256,6 +260,31 @@ function syncLangButtons(lang) {
   });
 }
 
+async function runWithRefreshFeedback(btn, task, formatOkMessage) {
+  const prevHtml = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span aria-hidden="true">⟳</span> Đang làm mới...`;
+  }
+  try {
+    const result = await task();
+    renderActiveView();
+    if (formatOkMessage) {
+      const timeStr = new Date().toLocaleTimeString("vi-VN", { hour12: false });
+      showToast(`${formatOkMessage(result)} (${timeStr})`, "ok");
+    }
+    return result;
+  } catch (err) {
+    showToast(err?.message || "Không thể làm mới dữ liệu", "error");
+    return null;
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.innerHTML = prevHtml;
+    }
+  }
+}
+
 const actions = {
   navigate(route) {
     state.route = route;
@@ -304,9 +333,56 @@ const actions = {
       showToast(err.message, "error");
     }
   },
-  async refreshLive() {
-    state.liveData = await api.getLiveAlerts({ limit: 150 });
-    renderActiveView();
+  async resetWorkspace(btn = null) {
+    return runWithRefreshFeedback(
+      btn,
+      async () => {
+        state.snapshot = await api.resetWorkspace(true);
+        const [liveRes, prevRes, audRes, telRes] = await Promise.all([
+          api.getLiveAlerts({ limit: 150 }).catch(() => null),
+          api.getPrevention({ mode: state.prevMode, action: state.prevAction, query: state.prevQuery }).catch(() => null),
+          api.getAudit(300).catch(() => null),
+          api.getTelemetry().catch(() => null),
+        ]);
+        if (liveRes) state.liveData = liveRes;
+        if (prevRes) state.preventionData = prevRes;
+        if (audRes) state.auditData = audRes;
+        if (telRes) state.telemetryData = telRes;
+        return state.snapshot;
+      },
+      () => "Đã làm mới và xóa sạch dữ liệu phiên cũ về 0"
+    );
+  },
+  async refreshOverview(btn = null, manual = false) {
+    return runWithRefreshFeedback(
+      manual ? btn : null,
+      async () => {
+        state.snapshot = await api.getOverview();
+        return state.snapshot;
+      },
+      manual
+        ? (snap) =>
+            `Đã làm mới Tổng quan: ${Number(snap?.kpis?.events_total || 0)} sự kiện, ${Number(snap?.kpis?.alerts_total || 0)} cảnh báo`
+        : null
+    );
+  },
+  async refreshLive(btn = null, manual = false) {
+    return runWithRefreshFeedback(
+      manual ? btn : null,
+      async () => {
+        const [liveRes, snapRes] = await Promise.all([
+          api.getLiveAlerts({ limit: 150 }),
+          api.getOverview().catch(() => state.snapshot),
+        ]);
+        state.liveData = liveRes;
+        if (snapRes) state.snapshot = snapRes;
+        return liveRes;
+      },
+      manual
+        ? (liveRes) =>
+            `Đã làm mới Live Red Team: ${Number(liveRes?.kpis?.total || 0)} cảnh báo / ${(liveRes?.items || []).length} dòng hiển thị`
+        : null
+    );
   },
   async toggleLiveMonitor(isRunning) {
     try {
@@ -322,17 +398,27 @@ const actions = {
       showToast(err.message, "error");
     }
   },
-  async refreshPrevention() {
-    try {
-      state.preventionData = await api.getPrevention({
-        mode: state.prevMode,
-        action: state.prevAction,
-        query: state.prevQuery,
-      });
-      renderActiveView();
-    } catch (err) {
-      showToast(err.message, "error");
-    }
+  async refreshPrevention(btn = null, manual = false) {
+    return runWithRefreshFeedback(
+      manual ? btn : null,
+      async () => {
+        const [prevRes, snapRes] = await Promise.all([
+          api.getPrevention({
+            mode: state.prevMode,
+            action: state.prevAction,
+            query: state.prevQuery,
+          }),
+          api.getOverview().catch(() => state.snapshot),
+        ]);
+        state.preventionData = prevRes;
+        if (snapRes) state.snapshot = snapRes;
+        return prevRes;
+      },
+      manual
+        ? (prevRes) =>
+            `Đã làm mới Trung tâm Ngăn chặn: ${Number(prevRes?.summary?.total || 0)} hành động`
+        : null
+    );
   },
   async checkFirewall() {
     try {
@@ -390,9 +476,22 @@ const actions = {
       showToast(err.message, "error");
     }
   },
-  async refreshAudit() {
-    state.auditData = await api.getAudit(300);
-    renderActiveView();
+  async refreshAudit(btn = null, manual = false) {
+    return runWithRefreshFeedback(
+      manual ? btn : null,
+      async () => {
+        const [audRes, snapRes] = await Promise.all([
+          api.getAudit(300),
+          api.getOverview().catch(() => state.snapshot),
+        ]);
+        state.auditData = audRes;
+        if (snapRes) state.snapshot = snapRes;
+        return audRes;
+      },
+      manual
+        ? (audRes) => `Đã làm mới Nhật ký Audit: ${(audRes?.records || []).length} bản ghi`
+        : null
+    );
   },
   async verifyAudit() {
     try {
@@ -403,9 +502,23 @@ const actions = {
       showToast(err.message, "error");
     }
   },
-  async refreshTelemetry() {
-    state.telemetryData = await api.getTelemetry();
-    renderActiveView();
+  async refreshTelemetry(btn = null, manual = false) {
+    return runWithRefreshFeedback(
+      manual ? btn : null,
+      async () => {
+        const [telRes, snapRes] = await Promise.all([
+          api.getTelemetry(),
+          api.getOverview().catch(() => state.snapshot),
+        ]);
+        state.telemetryData = telRes;
+        if (snapRes) state.snapshot = snapRes;
+        return telRes;
+      },
+      manual
+        ? (telRes) =>
+            `Đã làm mới Luồng Telemetry: ${Number(telRes?.events_observed || 0)} sự kiện, ${Number(telRes?.risk_signals || 0)} cảnh báo`
+        : null
+    );
   },
   async runBenchmark() {
     try {
@@ -593,6 +706,11 @@ setInterval(async () => {
       const nextSig = `${next?.running}:${next?.kpis?.total}:${next?.items?.length}:${next?.items?.[0]?.id}:${next?.items?.[0]?.timestamp}`;
       if (prevSig !== nextSig) {
         state.liveData = next;
+        if (state.snapshot && state.snapshot.kpis && next?.kpis) {
+          state.snapshot.kpis.alerts_total = Number(next.kpis.total || 0);
+          state.snapshot.kpis.prevented_total = Number(next.kpis.prevented || 0);
+          state.snapshot.kpis.critical_total = Number(next.kpis.critical || 0);
+        }
         renderActiveView();
       }
     } catch {
