@@ -39,14 +39,15 @@ def _wait_for_health(port: int, timeout: float = 10.0) -> bool:
     return False
 
 
-def _apply_dark_titlebar(window: Any) -> None:
-    """Apply Windows 10/11 dark titlebar safely via pywinstyles or dwmapi."""
-    if sys.platform != "win32":
+def _apply_window_theme(window: Any, theme: str = "dark") -> None:
+    """Apply Windows 10/11 dark or light titlebar safely via pywinstyles or dwmapi."""
+    if sys.platform != "win32" or window is None:
         return
+    is_light = str(theme).strip().lower() == "light"
     try:
         import pywinstyles
 
-        pywinstyles.apply_style(window, "dark")
+        pywinstyles.apply_style(window, "light" if is_light else "dark")
         return
     except Exception:
         pass
@@ -55,7 +56,7 @@ def _apply_dark_titlebar(window: Any) -> None:
         if not hwnd:
             return
         dwmapi = ctypes.windll.dwmapi
-        value = ctypes.c_int(1)
+        value = ctypes.c_int(0 if is_light else 1)
         for attr in (20, 19):  # DWMWA_USE_IMMUTABLE_DARK_MODE
             dwmapi.DwmSetWindowAttribute(
                 ctypes.c_void_p(int(hwnd)),
@@ -67,6 +68,11 @@ def _apply_dark_titlebar(window: Any) -> None:
         pass
 
 
+def _apply_dark_titlebar(window: Any) -> None:
+    """Apply Windows 10/11 dark titlebar safely via pywinstyles or dwmapi."""
+    _apply_window_theme(window, "dark")
+
+
 class _DesktopBridge:
     """Small pywebview JS API bridge for native file dialogs."""
 
@@ -76,6 +82,12 @@ class _DesktopBridge:
 
     def attach(self, window: Any) -> None:
         self._window = window
+
+    def set_theme(self, theme: str) -> str:
+        normalized = "light" if str(theme).strip().lower() == "light" else "dark"
+        self._service.set_theme(normalized)
+        _apply_window_theme(self._window, normalized)
+        return normalized
 
     def browse_config_file(self) -> str | None:
         if self._window is None:

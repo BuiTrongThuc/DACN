@@ -52,6 +52,11 @@ const DICT = {
     run_benchmark: "Chạy Chấm điểm Benchmark",
     export_benchmark_md: "Xuất Markdown",
     settings_sub: "Cấu hình nguồn log, Policy Gate, Local AI Runtime (100% Offline) & Egress Privacy Proxy",
+    theme_light: "Sáng",
+    theme_dark: "Tối",
+    theme_section: "GIAO DIỆN HIỂN THỊ (THEME)",
+    theme_light_full: "☀ Nền sáng (Light Mode)",
+    theme_dark_full: "☾ Nền tối (Dark Mode)",
     no_data: "Chưa có dữ liệu hiển thị.",
   },
   en: {
@@ -107,6 +112,11 @@ const DICT = {
     run_benchmark: "Run Benchmark Evaluation",
     export_benchmark_md: "Export Markdown",
     settings_sub: "Log ingestion config, Policy Gate, Local AI Runtime (100% Offline) & Egress Privacy Proxy",
+    theme_light: "Light",
+    theme_dark: "Dark",
+    theme_section: "APPEARANCE (THEME)",
+    theme_light_full: "☀ Light Mode",
+    theme_dark_full: "☾ Dark Mode",
     no_data: "No data available yet.",
   },
 };

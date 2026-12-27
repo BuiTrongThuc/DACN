@@ -140,8 +140,8 @@
 }
 
 .gb-nav-item[aria-current="page"] {
-  background: #162231;
-  border-color: #21354D;
+  background: var(--gb-bg-active);
+  border-color: var(--gb-border-active);
   color: var(--gb-text-primary);
   font-weight: 600;
 }

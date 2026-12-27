@@ -17,6 +17,7 @@ from globalban.config import AppConfig, load_config
 from globalban.detection.aggregator import FailedAttemptAggregator
 from globalban.detection.baseline import BehaviorBaseline
 from globalban.detection.behavior import WindowsBehaviorDetector
+from globalban.detection.file_watcher import FileDeliveryWatcher, FileScanFinding
 from globalban.detection.sequence import SequenceCorrelator
 from globalban.ingestion.parser import (
     parse_auth_line,
@@ -439,12 +440,53 @@ def run(
             remote_server = None
 
     if config.ingestion.source == "windows_event_log":
+        file_watcher: FileDeliveryWatcher | None = None
+        if config.file_watcher.enabled:
+            def _on_file_finding(finding: FileScanFinding) -> None:
+                ev = finding.to_windows_event()
+                fallback_ip = None
+                if finding.source_ip:
+                    try:
+                        fallback_ip = ip_address(finding.source_ip)
+                    except ValueError:
+                        fallback_ip = None
+                with state_lock:
+                    logger.warning(
+                        "Static file delivery threat [%s] score=%d path=%s sha256=%s",
+                        finding.threat_name,
+                        finding.score,
+                        finding.path,
+                        finding.sha256[:16],
+                    )
+                    _handle_windows_event(
+                        ev,
+                        correlator=correlator,
+                        audit=audit,
+                        ai_client=ai_client,
+                        action_enforcer=action_enforcer,
+                        fallback_source_ip=fallback_ip,
+                    )
+
+            file_watcher = FileDeliveryWatcher(
+                watch_dirs=config.file_watcher.watch_dirs or None,
+                ioc_file=config.file_watcher.ioc_file,
+                inline_sha256_iocs=config.file_watcher.sha256_iocs,
+                poll_interval_seconds=config.file_watcher.poll_interval_seconds,
+                on_finding=_on_file_finding,
+            )
+            file_watcher.start_in_background()
+            logger.info(
+                "FileDeliveryWatcher active on %d directories (%d SHA-256 IOCs)",
+                len(file_watcher.watch_dirs),
+                file_watcher.ioc_count,
+            )
         logger.info("Polling Windows Event Log channels: %s", config.ingestion.log_names)
         records = follow_windows_events(
             config.ingestion.log_names,
             poll_interval_seconds=config.ingestion.poll_interval_seconds,
         )
     else:
+        file_watcher = None
         log_path = Path(config.ingestion.log_path)
         if not log_path.exists():
             raise FileNotFoundError(f"Authentication log does not exist: {log_path}")
@@ -546,6 +588,8 @@ def run(
                         ai_client=ai_client,
                     )
     finally:
+        if file_watcher is not None:
+            file_watcher.stop()
         if remote_server is not None:
             remote_server.stop()
 

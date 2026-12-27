@@ -515,3 +515,47 @@ def test_handoff_context_aware_hybrid_and_stage_unblock_all(tmp_path: Path) -> N
     finally:
         service.shutdown()
 
+
+def test_light_and_dark_theme_switching_and_assets(tmp_path: Path) -> None:
+    service = _make_service(tmp_path)
+    try:
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+
+        ov = client.get("/api/overview", headers={"X-GlobalBan-Token": "tok"})
+        assert ov.status_code == 200
+        assert ov.json()["theme"] == "dark"
+
+        res_light = client.post(
+            "/api/config/theme",
+            headers={"X-GlobalBan-Token": "tok"},
+            json={"theme": "light"},
+        )
+        assert res_light.status_code == 200
+        assert res_light.json()["theme"] == "light"
+
+        ov_light = client.get("/api/overview", headers={"X-GlobalBan-Token": "tok"})
+        assert ov_light.json()["theme"] == "light"
+
+        res_dark = client.post(
+            "/api/config/theme",
+            headers={"X-GlobalBan-Token": "tok"},
+            json={"theme": "dark"},
+        )
+        assert res_dark.status_code == 200
+        assert res_dark.json()["theme"] == "dark"
+
+        index_resp = client.get("/?token=tok")
+        assert index_resp.status_code == 200
+        assert 'id="cmd-theme-switch"' in index_resp.text
+        assert 'data-theme-choice="light"' in index_resp.text
+        assert 'data-theme-choice="dark"' in index_resp.text
+
+        tokens_resp = client.get("/static/css/tokens.css")
+        assert tokens_resp.status_code == 200
+        assert ':root[data-theme="light"]' in tokens_resp.text
+        assert ':root[data-theme="dark"]' in tokens_resp.text
+    finally:
+        service.shutdown()
+
+

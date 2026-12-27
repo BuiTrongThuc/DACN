@@ -277,6 +277,22 @@ class SequenceCorrelator:
             )
             if value
         ).lower()
+        if current.provider == "GlobalBan-FileWatcher":
+            try:
+                static_score = int(current.fields.get("StaticScore") or 0)
+            except ValueError:
+                static_score = 0
+            if static_score > 0:
+                score = max(score, static_score)
+                static_reasons = (current.fields.get("StaticReasons") or "").strip()
+                if static_reasons:
+                    for part in static_reasons.split("; "):
+                        if part.strip():
+                            reasons.append(part.strip())
+                else:
+                    reasons.append(
+                        f"static malware delivery detected: {current.fields.get('Threat Name') or current.fields.get('TargetFilename') or 'file'}"
+                    )
         if current.event_id in {1102, 4719}:
             score += 80
             reasons.append(f"high-impact audit event {current.event_id}")

@@ -132,6 +132,15 @@ class RemoteIngestConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class FileWatcherConfig:
+    enabled: bool = True
+    poll_interval_seconds: float = 2.0
+    watch_dirs: tuple[str, ...] = ()
+    ioc_file: str | None = "config/malware_iocs.json"
+    sha256_iocs: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     ingestion: IngestionConfig = field(default_factory=IngestionConfig)
     detection: DetectionConfig = field(default_factory=DetectionConfig)
@@ -142,6 +151,7 @@ class AppConfig:
     hardware: HardwareConfig = field(default_factory=HardwareConfig)
     notifications: NotificationsConfig = field(default_factory=NotificationsConfig)
     remote_ingest: RemoteIngestConfig = field(default_factory=RemoteIngestConfig)
+    file_watcher: FileWatcherConfig = field(default_factory=FileWatcherConfig)
 
 
 def _section(data: dict[str, Any], name: str) -> dict[str, Any]:
@@ -168,6 +178,7 @@ def load_config(path: str | Path) -> AppConfig:
     hardware = _section(data, "hardware")
     notifications = _section(data, "notifications")
     remote_ingest = _section(data, "remote_ingest")
+    file_watcher = _section(data, "file_watcher")
 
     config = AppConfig(
         ingestion=IngestionConfig(
@@ -291,6 +302,28 @@ def load_config(path: str | Path) -> AppConfig:
             block_remote_agent_ip=_bool_value(
                 remote_ingest.get("block_remote_agent_ip", True),
                 "remote_ingest.block_remote_agent_ip",
+            ),
+        ),
+        file_watcher=FileWatcherConfig(
+            enabled=_bool_value(
+                file_watcher.get("enabled", True),
+                "file_watcher.enabled",
+            ),
+            poll_interval_seconds=float(
+                file_watcher.get("poll_interval_seconds", 2.0)
+            ),
+            watch_dirs=_string_tuple(
+                file_watcher.get("watch_dirs", ()),
+                "file_watcher.watch_dirs",
+            ),
+            ioc_file=(
+                str(file_watcher["ioc_file"])
+                if file_watcher.get("ioc_file")
+                else ("config/malware_iocs.json" if "ioc_file" not in file_watcher else None)
+            ),
+            sha256_iocs=_string_tuple(
+                file_watcher.get("sha256_iocs", ()),
+                "file_watcher.sha256_iocs",
             ),
         ),
     )

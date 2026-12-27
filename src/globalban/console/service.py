@@ -240,6 +240,7 @@ class GlobalBanConsoleService:
         self.root_dir = Path(root_dir) if root_dir is not None else Path(__file__).resolve().parents[3]
         self._config_path = str(config_path) if config_path is not None else "config/config.yaml"
         self._language = "vi"
+        self._theme = "dark"
         self._live_mode = False
         self._status_key = "stopped"
         self._status_detail: str | None = None
@@ -769,6 +770,7 @@ class GlobalBanConsoleService:
                     "local_ai_runtime": hw.local_ai_runtime,
                 },
                 "language": self._language,
+                "theme": self._theme,
                 "kpis": {
                     "events_total": self._event_count,
                     "alerts_total": self._alert_count,
@@ -816,6 +818,14 @@ class GlobalBanConsoleService:
             self._language = lang
             if not self._ai_enabled:
                 self._ai_status = "AI: ĐANG TẮT" if lang == "vi" else "AI: DISABLED"
+            snap = self.get_snapshot()
+        self._publish_event("snapshot", snap)
+        return snap
+
+    def set_theme(self, theme: str) -> dict[str, Any]:
+        normalized = "light" if str(theme).strip().lower() == "light" else "dark"
+        with self._lock:
+            self._theme = normalized
             snap = self.get_snapshot()
         self._publish_event("snapshot", snap)
         return snap

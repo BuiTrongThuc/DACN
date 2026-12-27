@@ -31,6 +31,10 @@ class LanguagePayload(BaseModel):
     language: str
 
 
+class ThemePayload(BaseModel):
+    theme: str
+
+
 class AISettingsPayload(BaseModel):
     enabled: bool = True
     model: str = ""
@@ -169,6 +173,10 @@ def create_web_app(
             return service.set_language(payload.language)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/config/theme", dependencies=[Depends(verify_api_token)])
+    def set_theme(payload: ThemePayload) -> dict[str, Any]:
+        return service.set_theme(payload.theme)
 
     @app.post("/api/config/ai", dependencies=[Depends(verify_api_token)])
     def save_ai_settings(payload: AISettingsPayload) -> dict[str, Any]:

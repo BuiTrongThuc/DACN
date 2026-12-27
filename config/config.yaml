@@ -69,3 +69,9 @@ remote_ingest:
   port: 8765
   auth_token: globalban-lab-2026
   block_remote_agent_ip: true
+file_watcher:
+  enabled: true
+  poll_interval_seconds: 2.0
+  ioc_file: config/malware_iocs.json
+  watch_dirs: []
+  sha256_iocs: []

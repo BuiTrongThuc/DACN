@@ -5,6 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="gb-token" content="">
   <title>GlobalBan | Enterprise Security Console</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("globalban-theme");
+        if (t === "light" || t === "dark") {
+          document.documentElement.setAttribute("data-theme", t);
+        }
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/static/css/tokens.css">
   <link rel="stylesheet" href="/static/css/layout.css">
   <link rel="stylesheet" href="/static/css/components.css">
@@ -16,9 +26,9 @@
       <div class="gb-brand">
         <div class="gb-brand-logo" aria-hidden="true">
           <svg viewBox="0 0 28 28" fill="none">
-            <path d="M14 2L25 7.5V15.2C25 21.1 20.3 25.4 14 27C7.7 25.4 3 21.1 3 15.2V7.5L14 2Z" stroke="#38BDF8" stroke-width="2" fill="#0F2136"/>
-            <path d="M14 8.5L19.5 11.4V15.4C19.5 18.6 17.1 21 14 22C10.9 21 8.5 18.6 8.5 15.4V11.4L14 8.5Z" fill="#38BDF8" fill-opacity="0.22" stroke="#38BDF8" stroke-width="1.4"/>
-            <circle cx="14" cy="14.8" r="2.2" fill="#38BDF8"/>
+            <path d="M14 2L25 7.5V15.2C25 21.1 20.3 25.4 14 27C7.7 25.4 3 21.1 3 15.2V7.5L14 2Z" stroke="var(--gb-cyan)" stroke-width="2" fill="var(--gb-logo-fill)"/>
+            <path d="M14 8.5L19.5 11.4V15.4C19.5 18.6 17.1 21 14 22C10.9 21 8.5 18.6 8.5 15.4V11.4L14 8.5Z" fill="var(--gb-cyan)" fill-opacity="0.22" stroke="var(--gb-cyan)" stroke-width="1.4"/>
+            <circle cx="14" cy="14.8" r="2.2" fill="var(--gb-cyan)"/>
           </svg>
         </div>
         <div class="gb-brand-text">
@@ -126,6 +136,14 @@
             <span class="gb-dot"></span>
             <span id="cmd-ai-text">Local AI: qwen2.5:7b</span>
           </button>
+          <div class="gb-theme-switch" id="cmd-theme-switch" role="group" aria-label="Theme">
+            <button class="gb-theme-btn" type="button" data-theme-choice="light" title="Chuyển sang giao diện nền sáng">
+              <span aria-hidden="true">☀</span><span data-i18n="theme_light">Sáng</span>
+            </button>
+            <button class="gb-theme-btn is-active" type="button" data-theme-choice="dark" title="Chuyển sang giao diện nền tối">
+              <span aria-hidden="true">☾</span><span data-i18n="theme_dark">Tối</span>
+            </button>
+          </div>
           <div class="gb-lang-switch" role="group" aria-label="Language">
             <button class="gb-lang-btn is-active" data-lang="vi">VI</button>
             <button class="gb-lang-btn" data-lang="en">EN</button>

@@ -46,6 +46,7 @@ from globalban.config import AppConfig, load_config
 from globalban.detection.baseline import BehaviorBaseline
 from globalban.detection.behavior import WindowsBehaviorDetector
 from globalban.detection.dynamic_sigma import DynamicSigmaEngine
+from globalban.detection.file_watcher import FileDeliveryWatcher, FileScanFinding
 from globalban.detection.sequence import RiskCandidate, SequenceCorrelator
 from globalban.ingestion.parser import parse_windows_security_event
 from globalban.ingestion.remote_server import (
@@ -554,6 +555,78 @@ class LiveMonitorEngine:
 
             return alert_record
 
+    def process_file_finding(self, finding: FileScanFinding) -> dict[str, Any] | None:
+        """Feed a static file delivery finding (YARA / SHA-256 / MOTW) into the live alert pipeline."""
+        ev = finding.to_windows_event()
+        display_host = (
+            f"{ev.host} [{finding.source_ip}]"
+            if finding.source_ip and finding.source_ip not in ev.host
+            else ev.host
+        )
+        if display_host != ev.host:
+            ev = WindowsEvent(
+                timestamp=ev.timestamp,
+                event_id=ev.event_id,
+                provider=ev.provider,
+                fields=ev.fields,
+                host=display_host,
+                raw=ev.raw,
+            )
+
+        with self._lock:
+            self.total_events += 1
+            if display_host:
+                self.host_counter[display_host] += 1
+
+            ev_mitre = infer_mitre_attack((ev,), reasons=finding.reasons)
+            detail = f"{finding.threat_name} | {finding.path} (SHA256={finding.sha256[:16]})"
+            self._write_audit_event(
+                ev.event_id,
+                display_host,
+                ev.username or "",
+                detail,
+                event_record_id=finding.sha256[:12],
+                event_time=ev.timestamp.isoformat(),
+                source_channel="file_watcher",
+                mitre_attack=ev_mitre,
+            )
+
+            candidate = self.correlator.add(ev)
+            if candidate is None and finding.score >= self.alert_threshold:
+                candidate = RiskCandidate(
+                    timestamp=ev.timestamp,
+                    host=display_host,
+                    username=ev.username or "",
+                    source_ip=_safe_ip(finding.source_ip),
+                    score=finding.score,
+                    reasons=finding.reasons,
+                    event_ids=(ev.event_id,),
+                )
+            if candidate is None or candidate.score < self.alert_threshold:
+                return None
+
+            effective_ip = candidate.source_ip or _safe_ip(finding.source_ip)
+            self.total_alerts += 1
+            mitre_ids = infer_mitre_attack((ev,), reasons=candidate.reasons)
+            preventions = self.enforcer.auto_prevent(
+                (ev,),
+                risk_score=candidate.score,
+                reasons=candidate.reasons,
+                source_ip=effective_ip,
+            )
+            self._print_alert(
+                candidate,
+                preventions,
+                source_tag="FILE WATCHER",
+                mitre_attack=mitre_ids,
+            )
+            return self._write_audit(
+                candidate,
+                preventions,
+                source_channel="file_watcher",
+                mitre_attack=mitre_ids,
+            )
+
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
@@ -600,6 +673,11 @@ def _parse_args() -> argparse.Namespace:
         type=int,
         default=int(os.getenv("GLOBALBAN_AUTO_UNBLOCK_SECONDS", "0") or 0),
         help="Tự động gỡ chặn Firewall sau N giây (VD: 180 khi Demo sân khấu; mặc định 0 = giữ nguyên)",
+    )
+    parser.add_argument(
+        "--no-file-watcher",
+        action="store_true",
+        help="Tắt File Delivery Watcher (quét file tĩnh YARA/SHA-256/MOTW trong Downloads/Desktop/Temp/Public/Startup)",
     )
     return parser.parse_args()
 
@@ -708,6 +786,22 @@ def main() -> None:
                 "tiếp tục giám sát Event Log cục bộ."
             )
 
+    # Khởi động File Delivery Watcher (quét file tĩnh YARA + SHA-256 + MOTW cho giai đoạn Delivery)
+    file_watcher: FileDeliveryWatcher | None = None
+    if (not args.no_file_watcher) and cfg.file_watcher.enabled:
+        file_watcher = FileDeliveryWatcher(
+            watch_dirs=cfg.file_watcher.watch_dirs or None,
+            ioc_file=cfg.file_watcher.ioc_file,
+            inline_sha256_iocs=cfg.file_watcher.sha256_iocs,
+            poll_interval_seconds=cfg.file_watcher.poll_interval_seconds,
+            on_finding=engine.process_file_finding,
+        )
+        file_watcher.start_in_background()
+        print(
+            f"[{C.GREEN}FILE WATCHER{C.RESET}] Đang quét tĩnh (YARA + SHA-256 + MOTW) trên "
+            f"{len(file_watcher.watch_dirs)} thư mục nhạy cảm ({file_watcher.ioc_count} SHA-256 IOCs)"
+        )
+
     available_channels = list(cfg.ingestion.log_names or LOG_CHANNELS)
     if not args.remote_only:
         print(f"\n[{C.CYAN}INFO{C.RESET}] Đang theo dõi {len(available_channels)} kênh Event Log cục bộ:")
@@ -763,6 +857,8 @@ def main() -> None:
                 "uptime_seconds": elapsed,
             }, ensure_ascii=False) + "\n")
     finally:
+        if file_watcher is not None:
+            file_watcher.stop()
         if remote_server is not None:
             remote_server.stop()
 

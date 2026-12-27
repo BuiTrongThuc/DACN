@@ -24,8 +24,44 @@ const ROUTE_TITLES = {
   settings: "nav_settings",
 };
 
+const THEME_STORAGE_KEY = "globalban-theme";
+
+function readStoredTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // ignore storage access issues
+  }
+  return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+}
+
+function syncThemeButtons(theme) {
+  document.querySelectorAll(".gb-theme-btn").forEach((b) => {
+    b.classList.toggle("is-active", b.getAttribute("data-theme-choice") === theme);
+  });
+}
+
+function applyTheme(theme) {
+  const normalized = theme === "light" ? "light" : "dark";
+  state.theme = normalized;
+  document.documentElement.setAttribute("data-theme", normalized);
+  syncThemeButtons(normalized);
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, normalized);
+  } catch {
+    // ignore storage access issues
+  }
+  try {
+    window.pywebview?.api?.set_theme?.(normalized);
+  } catch {
+    // ignore outside desktop shell
+  }
+}
+
 const state = {
   route: "overview",
+  theme: readStoredTheme(),
   snapshot: null,
   liveData: null,
   preventionData: null,
@@ -226,6 +262,15 @@ const actions = {
     loadRouteData(route);
   },
   rerender() {
+    renderActiveView();
+  },
+  async setTheme(theme) {
+    applyTheme(theme);
+    try {
+      state.snapshot = await api.setTheme(state.theme);
+    } catch {
+      // ignore transient backend sync failure; local theme is already applied
+    }
     renderActiveView();
   },
   async toggleMonitor() {
@@ -481,6 +526,20 @@ document.getElementById("cmd-monitor-btn").addEventListener("click", () => actio
 document.getElementById("cmd-policy-pill").addEventListener("click", () => actions.toggleLiveMode());
 document.getElementById("cmd-ai-pill").addEventListener("click", () => openAiQuickModal(state.snapshot, actions));
 
+document.querySelectorAll(".gb-theme-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    actions.setTheme(btn.getAttribute("data-theme-choice") || "dark");
+  });
+});
+
+window.addEventListener("pywebviewready", () => {
+  try {
+    window.pywebview?.api?.set_theme?.(state.theme);
+  } catch {
+    // ignore
+  }
+});
+
 document.querySelectorAll(".gb-lang-btn").forEach((btn) => {
   btn.addEventListener("click", async () => {
     const lang = btn.getAttribute("data-lang") || "vi";
@@ -585,4 +644,5 @@ setInterval(async () => {
 }, 3000);
 
 /* Initial Boot */
+applyTheme(state.theme);
 loadRouteData("overview");

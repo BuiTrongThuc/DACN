@@ -127,6 +127,13 @@ def infer_mitre_attack(
     full_text = " ".join(text_parts)
 
     techniques: list[str] = []
+    for event in observed:
+        raw_mitre = (event.fields.get("MitreTechniques") or "").strip()
+        if raw_mitre:
+            for item in raw_mitre.split(","):
+                tid = item.strip()
+                if tid:
+                    techniques.append(tid)
 
     # ── Discovery ──────────────────────────────────────────────────────────
     if "systeminfo" in full_text or ("hostname" in full_text and "ver" in full_text):
@@ -445,6 +452,13 @@ def choose_tools(
     tools = ["behavioral_context_builder", "anomaly_detection_engine"]
     hypotheses: list[str] = []
     techniques: list[str] = []
+    for event in observed:
+        raw_mitre = (event.fields.get("MitreTechniques") or "").strip()
+        if raw_mitre:
+            for item in raw_mitre.split(","):
+                tid = item.strip()
+                if tid:
+                    techniques.append(tid)
     reasons: list[str] = []
     indicators: list[str] = []
 

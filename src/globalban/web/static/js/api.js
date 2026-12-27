@@ -39,6 +39,7 @@ export const api = {
 
   setLiveMode: (enabled) => request("/api/config/live-mode", { method: "POST", body: JSON.stringify({ enabled }) }),
   setLanguage: (language) => request("/api/config/language", { method: "POST", body: JSON.stringify({ language }) }),
+  setTheme: (theme) => request("/api/config/theme", { method: "POST", body: JSON.stringify({ theme }) }),
   saveAiSettings: (payload) => request("/api/config/ai", { method: "POST", body: JSON.stringify(payload) }),
   setConfigPath: (path) => request("/api/config/path", { method: "POST", body: JSON.stringify({ path }) }),
 

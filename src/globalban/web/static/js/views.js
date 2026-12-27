@@ -1049,9 +1049,9 @@ export function renderBenchmark(container, state, actions) {
   const fmtF1Pct = (v) => (v != null ? `${(Number(v) <= 1 ? Number(v) * 100 : Number(v)).toFixed(2)}%` : "—");
 
   const barRows = [
-    { label: "Static Sigma", pct: Number(sm.recall ?? 0), color: "#F59E0B" },
-    { label: "UEBA Scorer", pct: Number(um.recall ?? 0), color: "#38BDF8" },
-    { label: "Combined+ReAct", pct: Number(cm.recall ?? 0), color: "#10B981" },
+    { label: "Static Sigma", pct: Number(sm.recall ?? 0), color: "var(--gb-warn)" },
+    { label: "UEBA Scorer", pct: Number(um.recall ?? 0), color: "var(--gb-cyan)" },
+    { label: "Combined+ReAct", pct: Number(cm.recall ?? 0), color: "var(--gb-live)" },
     ...rows.slice(0, 8).map((r) => ({
       label: r.technique_id || r.case_id,
       pct: r.expected === "MALICIOUS"
@@ -1314,6 +1314,12 @@ export function renderSettings(container, state, actions) {
         <h1 class="gb-page-title">${esc(t("nav_settings"))}</h1>
         <p class="gb-page-sub">${esc(t("settings_sub"))}</p>
       </div>
+      <div class="gb-page-actions">
+        <div class="gb-filter-group" aria-label="${esc(t("theme_section"))}">
+          <button class="gb-chip ${state.theme === "light" ? "is-active" : ""}" id="st-theme-light" type="button">${esc(t("theme_light_full"))}</button>
+          <button class="gb-chip ${state.theme !== "light" ? "is-active" : ""}" id="st-theme-dark" type="button">${esc(t("theme_dark_full"))}</button>
+        </div>
+      </div>
     </div>
 
     <div class="gb-split-50-50">
@@ -1431,6 +1437,8 @@ export function renderSettings(container, state, actions) {
       );
     }
   });
+  container.querySelector("#st-theme-light")?.addEventListener("click", () => actions.setTheme("light"));
+  container.querySelector("#st-theme-dark")?.addEventListener("click", () => actions.setTheme("dark"));
   container.querySelector("#px-route-ai")?.addEventListener("click", () => actions.routeAiViaProxy());
 }
 
