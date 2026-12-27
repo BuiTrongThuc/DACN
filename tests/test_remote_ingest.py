@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError
@@ -19,6 +20,8 @@ from globalban.config import (
     RemoteIngestConfig,
     load_config,
 )
+from globalban.ingestion.parser import parse_windows_security_event
+from globalban.main import _record_remote_windows_event
 from globalban.ingestion.remote_server import (
     RemoteIngestConfig as ServerIngestConfig,
     RemoteIngestServer,
@@ -225,6 +228,79 @@ def test_remote_ingest_auth_and_end_to_end_vmware_attack(tmp_path: Path) -> None
         assert live_alerts[0]["source_channel"] == "remote:192.168.17.135"
     finally:
         server.stop()
+
+
+def test_remote_events_outside_known_event_ids_are_persisted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+    xml = f"""
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <System>
+    <Provider Name="Microsoft-Windows-Security-Auditing" />
+    <EventID>40962</EventID>
+    <EventRecordID>9876</EventRecordID>
+    <TimeCreated SystemTime="{now_iso}" />
+    <Computer>WIN-RED-VM</Computer>
+  </System>
+  <EventData><Data Name="Message">Routine host event</Data></EventData>
+</Event>
+""".strip()
+    event = parse_windows_security_event(xml)
+    assert event is not None
+    event = replace(event, host=f"{event.host} [192.168.52.142]")
+    monkeypatch.chdir(tmp_path)
+
+    _record_remote_windows_event(event, "192.168.52.142")
+
+    record = json.loads((tmp_path / "globalban-live-alerts.jsonl").read_text(encoding="utf-8"))
+    assert record["event"] == "WINDOWS_EVENT"
+    assert record["event_id"] == 40962
+    assert record["source_channel"] == "remote:192.168.52.142"
+    assert record["host"] == "WIN-RED-VM [192.168.52.142]"
+
+
+def test_live_monitor_persists_all_remote_event_ids(tmp_path: Path) -> None:
+    cfg = AppConfig(
+        detection=DetectionConfig(
+            baseline_path=str(tmp_path / "baseline.json"),
+            behavior_state_path=str(tmp_path / "behavior.json"),
+        ),
+    )
+    alerts_file = tmp_path / "live-alerts.jsonl"
+    engine = live_monitor.LiveMonitorEngine(
+        config=cfg,
+        live_enforce=False,
+        baseline_path=tmp_path / "baseline.json",
+        live_alerts_path=alerts_file,
+        action_audit_path=tmp_path / "audit.jsonl",
+        dynamic_sigma_rules_path=tmp_path / "dynamic_sigma.yml",
+        quiet=True,
+    )
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+    xml = f"""
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <System>
+    <Provider Name="Microsoft-Windows-Security-Auditing" />
+    <EventID>53504</EventID>
+    <EventRecordID>9877</EventRecordID>
+    <TimeCreated SystemTime="{now_iso}" />
+    <Computer>WIN-RED-VM</Computer>
+  </System>
+  <EventData><Data Name="Message">Routine host event</Data></EventData>
+</Event>
+""".strip()
+
+    assert engine.process_xml_record(
+        xml,
+        remote_agent_ip="192.168.52.142",
+        remote_agent_host="WIN-RED-VM",
+    ) is None
+
+    record = json.loads(alerts_file.read_text(encoding="utf-8"))
+    assert record["event"] == "WINDOWS_EVENT"
+    assert record["event_id"] == 53504
+    assert record["source_channel"] == "remote:192.168.52.142"
 
 
 def test_live_monitor_engine_detects_smb_bruteforce_from_vmware_ip(tmp_path: Path) -> None:

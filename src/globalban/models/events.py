@@ -48,11 +48,19 @@ class WindowsEvent:
 
     @property
     def username(self) -> str:
-        return self.fields.get("TargetUserName") or self.fields.get("SubjectUserName", "")
+        return (
+            self.fields.get("TargetUserName")
+            or self.fields.get("SubjectUserName")
+            or self.fields.get("User", "")
+        )
 
     @property
     def source_ip(self) -> IPAddress | None:
-        value = self.fields.get("IpAddress") or self.fields.get("SourceIp")
+        value = (
+            self.fields.get("IpAddress")
+            or self.fields.get("SourceIp")
+            or self.fields.get("SourceAddress")
+        )
         if not value or value == "-":
             return None
         try:

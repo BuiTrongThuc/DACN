@@ -118,6 +118,13 @@ class SequenceCorrelator:
                 current.fields.get("TaskName"),
                 current.fields.get("ServiceName"),
                 current.fields.get("TargetFilename"),
+                current.fields.get("TargetObject"),
+                current.fields.get("Path"),
+                current.fields.get("Threat Name"),
+                current.fields.get("DestinationIp"),
+                current.fields.get("DestAddress"),
+                current.fields.get("DestinationPort"),
+                current.fields.get("DestPort"),
             )
             if value
         ).lower()
@@ -136,7 +143,7 @@ class SequenceCorrelator:
         if {4672, 4688}.issubset(event_ids):
             score += 25
             reasons.append("special privilege followed by process creation")
-        if current.event_id in {4104, 1} and current.command_line:
+        if current.event_id in {4104, 1, 4688} and current.command_line:
             suspicious_tokens = {
                 "-enc", "encodedcommand", "downloadstring", "invoke-expression",
                 "rundll32", "regsvr32", "mshta", "certutil", "bitsadmin",
@@ -144,6 +151,29 @@ class SequenceCorrelator:
             if any(token in current.command_line.lower() for token in suspicious_tokens):
                 score += 50
                 reasons.append("suspicious script or process command indicator")
+        if current.event_id == 11:
+            target_file = (current.fields.get("TargetFilename") or "").lower()
+            staging_dirs = ("\\downloads\\", "\\users\\public\\", "\\temp\\", "\\appdata\\", "\\startup\\")
+            risky_exts = (".exe", ".dll", ".ps1", ".bat", ".cmd", ".vbs", ".hta", ".scr", ".msi", ".lnk")
+            if any(d in target_file for d in staging_dirs) and target_file.endswith(risky_exts):
+                score += 40
+                reasons.append("executable or script file dropped in sensitive staging directory")
+        if current.event_id in {12, 13}:
+            target_obj = (current.fields.get("TargetObject") or "").lower()
+            if any(k in target_obj for k in ("currentversion\\run", "runonce", "image file execution options", "winlogon")):
+                score += 60
+                reasons.append("registry persistence key modification")
+        if current.event_id in {3, 5156}:
+            dest_port = (current.fields.get("DestinationPort") or current.fields.get("DestPort") or "").strip()
+            image_val = (current.executable or current.fields.get("Application") or "").lower()
+            suspicious_ports = {"4444", "5555", "1337", "8443", "5985", "5986"}
+            lolbin_net = ("powershell", "cmd.exe", "certutil", "rundll32", "mshta", "regsvr32", "bitsadmin")
+            if dest_port in suspicious_ports:
+                score += 60
+                reasons.append(f"suspicious outbound/C2 port connection ({dest_port})")
+            elif any(tok in image_val for tok in lolbin_net):
+                score += 45
+                reasons.append("script or LOLBin network connection")
         if any(token in behavior_text for token in ("-enc", "encodedcommand", "invoke-expression")):
             score += 50
             reasons.append("encoded or obfuscated execution behavior")

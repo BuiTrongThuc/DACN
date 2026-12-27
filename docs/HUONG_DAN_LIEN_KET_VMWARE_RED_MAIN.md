@@ -100,8 +100,8 @@ Mở PowerShell (**Administrator** nếu muốn chặn Windows Firewall thật):
 
 1. **Test kỹ thuật Host-based từ VMware (VD `T1059.001` PowerShell Base64 hoặc `T1053.005` Scheduled Task):**
    - Trong 2–5 giây, `red_forwarder.py` đẩy Event `4104`/`4688`/`4698` từ VMware sang `192.168.17.1:8765`.
-   - Tab **`🔴 05 LIVE RED TEAM`** trên máy thật lập tức sáng đỏ `CRITICAL`, ghi rõ `Host: <TEN-VM> [192.168.17.xxx]`.
-   - Nếu chạy `--live`: máy thật tự động tạo rule Firewall `GlobalBan-AutoBlock-192.168.17.xxx`.
+   - Tab **`🔴 05 LIVE RED TEAM`** hiển thị telemetry nhận được dưới dạng `EVENT`; chỉ khi bộ phát hiện xác nhận rủi ro thì mới có `LIVE_ALERT` và mức độ nghiêm trọng tương ứng.
+   - Chỉ hành động ngăn chặn được chính sách chấp thuận mới tạo rule Firewall; số event đã gửi không đồng nghĩa với số cảnh báo hoặc hành động chặn.
 2. **Test kỹ thuật Mạng trực tiếp (VD `T1110.001` SMB Brute Force):**
    - VMware bắn 5 lần đăng nhập sai `net use \\192.168.17.1\IPC$` → Windows máy thật tự sinh 5 Event `4625` với `IpAddress = 192.168.17.xxx`.
    - `WindowsBehaviorDetector` trên máy thật bắt ngay `fast brute-force` → chặn IP VMware trên Windows Defender Firewall.

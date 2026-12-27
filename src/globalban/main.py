@@ -39,6 +39,43 @@ logger = logging.getLogger("globalban")
 _HIGH_SIGNAL_EVENT_IDS = frozenset({1102, 4104, 4698, 4702, 4719, 4720, 4724, 4728, 4732, 4740, 7045, 1116, 1117})
 
 
+def _record_remote_windows_event(event: WindowsEvent, agent_ip: str) -> None:
+    mitre_ids = infer_mitre_attack((event,))
+    mitre_badge = format_mitre_badge(mitre_ids)
+    detail = (
+        event.command_line
+        or event.executable
+        or event.fields.get("TargetFilename")
+        or event.fields.get("Path")
+        or event.fields.get("Threat Name")
+        or (f"source_ip={event.source_ip}" if event.source_ip else "")
+    )
+    formatted_detail = (
+        f"{mitre_badge} | {detail}" if mitre_badge and detail else (mitre_badge or detail)
+    )
+    try:
+        with Path("globalban-live-alerts.jsonl").open("a", encoding="utf-8") as f:
+            f.write(
+                json.dumps(
+                    {
+                        "timestamp": event.timestamp.isoformat(),
+                        "event": "WINDOWS_EVENT",
+                        "source_channel": f"remote:{agent_ip}",
+                        "event_id": event.event_id,
+                        "event_record_id": event.event_record_id or "",
+                        "host": event.host or "VMWARE-RED",
+                        "username": event.username or "",
+                        "mitre_attack": list(mitre_ids),
+                        "detail": formatted_detail[:1500],
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+    except OSError as exc:
+        logger.warning("Could not persist remote Windows event: %s", exc)
+
+
 def _handle_windows_event(
     event: WindowsEvent,
     *,
@@ -354,43 +391,15 @@ def run(
             except ValueError:
                 fallback_ip = None
         with state_lock:
-            logger.info(
-                "Windows event observed [VMWARE %s]: id=%d provider=%s host=%s",
-                agent_ip,
-                ev.event_id,
-                ev.provider,
-                ev.host or "-",
-            )
-            if ev.event_id in {4688, 4104, 4625, 4624, 4720, 4732, 4728, 4698, 7045, 1102, 5140, 1, 3, 12, 13, 23}:
-                ev_mitre = infer_mitre_attack((ev,))
-                ev_badge = format_mitre_badge(ev_mitre)
-                raw_detail = ev.command_line or ev.executable or (
-                    f"source_ip={ev.source_ip}" if ev.source_ip else ""
+            if ev.event_id not in {40961, 40962, 53504}:
+                logger.info(
+                    "Windows event observed [VMWARE %s]: id=%d provider=%s host=%s",
+                    agent_ip,
+                    ev.event_id,
+                    ev.provider,
+                    ev.host or "-",
                 )
-                formatted_detail = (
-                    f"{ev_badge} | {raw_detail}" if (ev_badge and raw_detail) else (ev_badge or raw_detail)
-                )
-                try:
-                    with Path("globalban-live-alerts.jsonl").open("a", encoding="utf-8") as f:
-                        f.write(
-                            json.dumps(
-                                {
-                                    "timestamp": ev.timestamp.isoformat(),
-                                    "event": "WINDOWS_EVENT",
-                                    "source_channel": f"remote:{agent_ip}",
-                                    "event_id": ev.event_id,
-                                    "event_record_id": ev.event_record_id or "",
-                                    "host": display_host,
-                                    "username": ev.username or "",
-                                    "mitre_attack": list(ev_mitre),
-                                    "detail": formatted_detail[:1500],
-                                },
-                                ensure_ascii=False,
-                            )
-                            + "\n"
-                        )
-                except OSError:
-                    pass
+            _record_remote_windows_event(ev, agent_ip)
             beh_cand = behavior.add(ev)
             return _handle_windows_event(
                 ev,

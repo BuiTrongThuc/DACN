@@ -68,3 +68,39 @@ def test_old_event_state_is_pruned_from_inactive_buckets():
 
     assert len(detector._events) == 1
     assert len(detector._fingerprints) == 1
+
+
+def test_sysmon_file_drop_registry_and_network_c2_raise_risk_candidates():
+    at = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+    file_drop = make_event(
+        11,
+        at,
+        User="alice",
+        TargetFilename="C:\\Users\\alice\\Downloads\\payload.exe",
+    )
+    cand_file = SequenceCorrelator(window_seconds=300).add(file_drop)
+    assert cand_file is not None
+    assert cand_file.score >= 60
+
+    reg_persist = make_event(
+        13,
+        at + timedelta(seconds=1),
+        User="alice",
+        TargetObject="HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\Updater",
+    )
+    cand_reg = SequenceCorrelator(window_seconds=300).add(reg_persist)
+    assert cand_reg is not None
+    assert cand_reg.score >= 60
+
+    c2_conn = make_event(
+        3,
+        at + timedelta(seconds=2),
+        User="alice",
+        Image="C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+        DestinationIp="198.51.100.10",
+        DestinationPort="4444",
+    )
+    cand_c2 = SequenceCorrelator(window_seconds=300).add(c2_conn)
+    assert cand_c2 is not None
+    assert cand_c2.score >= 60

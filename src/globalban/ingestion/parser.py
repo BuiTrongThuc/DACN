@@ -105,6 +105,7 @@ def parse_windows_security_event(
                 "LogonId", "ProcessId", "ParentProcessId", "ParentProcessGuid", "ProcessGuid",
                 "SubStatus", "Status", "LogonType", "WorkstationName",
                 "ParentCommandLine", "ProcessName", "Threat Name", "Path",
+                "User", "SourceAddress", "DestAddress", "DestPort",
             }:
                 fields[name] = element.text.strip()
     return WindowsEvent(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -100,6 +101,45 @@ def test_live_alerts_null_safe_location_formatting(tmp_path: Path) -> None:
         assert "()" not in payload["kpis"]["last_location"]
         assert payload["items"][0]["location_display"] == "Sader"
         assert payload["items"][0]["was_executed"] is False
+    finally:
+        service.shutdown()
+
+
+def test_remote_windows_events_appear_without_counting_as_alerts(tmp_path: Path) -> None:
+    alerts_file = tmp_path / "globalban-live-alerts.jsonl"
+    alerts_file.write_text(
+        json.dumps(
+            {
+                "event": "WINDOWS_EVENT",
+                "source_channel": "remote:192.168.52.142",
+                "timestamp": "2026-12-26T10:00:00Z",
+                "event_id": 40962,
+                "host": "WIN-RED-VM [192.168.52.142]",
+                "username": "redtest",
+                "mitre_attack": [],
+                "detail": "",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    service = _make_service(tmp_path)
+    try:
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+        resp = client.get("/api/live/alerts", headers={"X-GlobalBan-Token": "tok"})
+        assert resp.status_code == 200
+        payload = resp.json()
+
+        assert payload["kpis"]["total"] == 0
+        assert payload["items"][0]["kind"] == "WINDOWS_EVENT"
+        assert payload["items"][0]["event_ids"] == ["40962"]
+        assert payload["items"][0]["severity"] == "EVENT"
+        expected_local_time = datetime.fromisoformat("2026-12-26T10:00:00+00:00").astimezone().strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
+        assert payload["items"][0]["timestamp"] == expected_local_time
     finally:
         service.shutdown()
 
@@ -266,6 +306,55 @@ def test_app_main_reexecs_repo_venv_when_web_deps_missing(monkeypatch, tmp_path:
 
     assert called["cmd"] == [str(fake_venv), "-m", "globalban.app", "--web-only", "--port", "8770"]
     assert called["reexec"] == "1"
+
+
+def test_live_alerts_prioritize_real_alerts_and_signals_over_powershell_chatter(tmp_path: Path) -> None:
+    alerts_file = tmp_path / "globalban-live-alerts.jsonl"
+    lines = [
+        json.dumps(
+            {
+                "event": "LIVE_ALERT",
+                "timestamp": "2026-12-27T06:50:00Z",
+                "severity": "CRITICAL",
+                "score": 95,
+                "host": "BUITRONGTHUC [192.168.52.1]",
+                "username": "admin",
+                "event_ids": [1116],
+                "reasons": ["Windows Defender detected malware"],
+            }
+        )
+    ]
+    for i in range(160):
+        lines.append(
+            json.dumps(
+                {
+                    "event": "WINDOWS_EVENT",
+                    "timestamp": f"2026-12-27T06:53:{i % 60:02d}Z",
+                    "event_id": 40962,
+                    "host": "BUITRONGTHUC [192.168.52.1]",
+                    "username": "",
+                    "detail": "",
+                }
+            )
+        )
+    alerts_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    service = _make_service(tmp_path)
+    try:
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+        resp = client.get("/api/live/alerts?limit=150", headers={"X-GlobalBan-Token": "tok"})
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["kpis"]["total"] == 1
+        assert payload["items"][0]["kind"] == "LIVE_ALERT"
+        assert payload["items"][0]["severity"] == "CRITICAL"
+
+        ov = client.get("/api/overview", headers={"X-GlobalBan-Token": "tok"})
+        assert ov.status_code == 200
+        assert ov.json()["kpis"]["alerts_total"] >= 1
+    finally:
+        service.shutdown()
 
 
 def test_benchmark_summary_run_and_sidebar_nav(tmp_path: Path) -> None:

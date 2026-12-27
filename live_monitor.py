@@ -75,6 +75,7 @@ LOG_CHANNELS = [
     "Microsoft-Windows-PowerShell/Operational",
     "System",
     "Microsoft-Windows-Sysmon/Operational",
+    "Microsoft-Windows-Windows Defender/Operational",
 ]
 
 _INTERNAL_POLL_MARKERS = (
@@ -350,14 +351,24 @@ class LiveMonitorEngine:
             if display_host:
                 self.host_counter[display_host] += 1
 
-            interesting_ids = {4688, 4104, 4625, 4624, 4720, 4732, 4728, 4698, 7045, 1102, 5140, 1, 3, 12, 13, 23}
-            if ev.event_id in interesting_ids:
+            interesting_ids = {4688, 4104, 4625, 4624, 4720, 4732, 4728, 4698, 7045, 1102, 5140, 5156, 1116, 1117, 1, 3, 11, 12, 13, 23}
+            if is_remote or ev.event_id in interesting_ids:
                 detail = ev.command_line or ev.executable or (
                     f"source_ip={ev.source_ip}" if ev.source_ip else ""
                 )
                 ev_mitre = infer_mitre_attack((ev,))
                 ev_badge = format_mitre_badge(ev_mitre)
-                if not self.quiet:
+                self._write_audit_event(
+                    ev.event_id,
+                    display_host,
+                    ev.username or "",
+                    detail,
+                    event_record_id=ev.event_record_id,
+                    event_time=ev.timestamp.isoformat(),
+                    source_channel=source_channel,
+                    mitre_attack=ev_mitre,
+                )
+                if ev.event_id in interesting_ids and not self.quiet:
                     tag_color = C.MAGENTA if is_remote else C.CYAN
                     mitre_str = f" {C.MAGENTA}{ev_badge}{C.RESET}" if ev_badge else ""
                     print(
@@ -369,16 +380,6 @@ class LiveMonitorEngine:
                         f"{mitre_str} "
                         f"{C.DIM}{detail[:52]}{C.RESET}"
                     )
-                self._write_audit_event(
-                    ev.event_id,
-                    display_host,
-                    ev.username or "",
-                    detail,
-                    event_record_id=ev.event_record_id,
-                    event_time=ev.timestamp.isoformat(),
-                    source_channel=source_channel,
-                    mitre_attack=ev_mitre,
-                )
 
             # 1. Authentication behavior detector (SMB Brute Force / Password Spraying 4625/4624)
             behavior_candidate = self.behavior_detector.add(ev)
@@ -626,21 +627,28 @@ def main() -> None:
                 remote_agent_host=host,
             ),
         )
-        remote_server.start_in_background()
-        detected_ips = detect_host_ipv4_addresses()
-        primary_ip = detected_ips[0] if detected_ips else "127.0.0.1"
-        print(
-            f"\n[{C.MAGENTA}VMWARE BRIDGE{C.RESET}] "
-            f"{C.BOLD}HTTP Telemetry Ingest Server ĐANG LẮNG NGHE tại {bind_host}:{remote_server.actual_port}{C.RESET}"
-        )
-        if detected_ips:
-            print(f"      • Các IP máy thật phát hiện được: {', '.join(detected_ips)}")
-        token_flag = f" --token {auth_token}" if auth_token else ""
-        print(f"      • Lệnh chạy trên máy ảo VMware (Red Team):")
-        print(
-            f"        {C.CYAN}python red_forwarder.py "
-            f"--server http://{primary_ip}:{remote_server.actual_port}{token_flag}{C.RESET}"
-        )
+        try:
+            remote_server.start_in_background()
+            detected_ips = detect_host_ipv4_addresses()
+            primary_ip = detected_ips[0] if detected_ips else "127.0.0.1"
+            print(
+                f"\n[{C.MAGENTA}VMWARE BRIDGE{C.RESET}] "
+                f"{C.BOLD}HTTP Telemetry Ingest Server ĐANG LẮNG NGHE tại {bind_host}:{remote_server.actual_port}{C.RESET}"
+            )
+            if detected_ips:
+                print(f"      • Các IP máy thật phát hiện được: {', '.join(detected_ips)}")
+            token_flag = f" --token {auth_token}" if auth_token else ""
+            print(f"      • Lệnh chạy trên máy ảo VMware (Red Team):")
+            print(
+                f"        {C.CYAN}python red_forwarder.py "
+                f"--server http://{primary_ip}:{remote_server.actual_port}{token_flag}{C.RESET}"
+            )
+        except OSError as exc:
+            remote_server = None
+            print(
+                f"\n[{C.YELLOW}WARN{C.RESET}] Cổng Remote Ingest {bind_host}:{remote_port} đang được tiến trình khác sử dụng ({exc}); "
+                "tiếp tục giám sát Event Log cục bộ."
+            )
 
     available_channels = list(cfg.ingestion.log_names or LOG_CHANNELS)
     if not args.remote_only:

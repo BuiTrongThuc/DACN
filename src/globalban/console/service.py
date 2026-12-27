@@ -19,6 +19,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from ipaddress import ip_address
 from pathlib import Path
 from typing import Any
@@ -78,6 +79,17 @@ def _format_location_display(host: str | None, username: str | None) -> str:
     if not u or u in {"-", "unknown", "none", "null"}:
         return h
     return f"{h} ({u})"
+
+
+def _format_local_timestamp(value: object) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return "-"
+    try:
+        timestamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return raw[:19].replace("T", " ")
+    return timestamp.astimezone().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _classify_log_level(line: str) -> str:
@@ -602,8 +614,114 @@ class GlobalBanConsoleService:
             return f"{base} ({self._status_detail})"
         return base
 
+    def _refresh_workspace_telemetry(self) -> None:
+        alerts_file = self._live_alerts_path()
+        if not alerts_file.exists():
+            return
+        baseline_total = 0
+        baseline_file = self._baseline_path()
+        if baseline_file.exists():
+            try:
+                bdata = json.loads(baseline_file.read_text(encoding="utf-8"))
+                if isinstance(bdata, dict):
+                    baseline_total = int(bdata.get("total", 0) or 0)
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+        live_alerts: list[dict[str, Any]] = []
+        live_events: list[dict[str, Any]] = []
+        try:
+            for line in alerts_file.read_text(encoding="utf-8", errors="replace").splitlines()[-500:]:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                raw_evt = str(rec.get("event") or "").strip()
+                raw_kind = str(rec.get("kind") or "").strip().lower()
+                if raw_evt == "LIVE_ALERT" or (not raw_evt and raw_kind == "alert"):
+                    live_alerts.append(rec)
+                elif raw_evt == "WINDOWS_EVENT" or (not raw_evt and raw_kind == "event"):
+                    live_events.append(rec)
+        except OSError:
+            return
+
+        self._event_count = max(self._event_count, baseline_total + len(live_events))
+        if live_alerts:
+            self._alert_count = max(self._alert_count, len(live_alerts))
+            self._prevented_count = sum(1 for a in live_alerts if _prevention_status_pure(a)[1])
+            self._critical_count = sum(1 for a in live_alerts if str(a.get("severity", "")).upper() == "CRITICAL")
+
+        fresh_sources: Counter[str] = Counter()
+        merged_rows: list[dict[str, Any]] = []
+        for idx, alert in enumerate(reversed(live_alerts[-20:])):
+            ts_short = _format_local_timestamp(alert.get("timestamp"))
+            eids = alert.get("event_ids") or []
+            eid_str = str(eids[0]) if isinstance(eids, list) and eids else "4688"
+            host = str(alert.get("host") or "WINDOWS-HOST")
+            user = str(alert.get("username") or "").strip() or "-"
+            src_ip = str(alert.get("source_ip") or "127.0.0.1")
+            score = int(alert.get("score", 0) or 0)
+            reasons = alert.get("reasons") or []
+            reason_txt = "; ".join(str(r) for r in reasons[:2]) if isinstance(reasons, list) else str(reasons)
+            preventions = alert.get("prevention_actions") or []
+            mitre = [str(m) for m in (alert.get("mitre_attack") or []) if str(m).strip()]
+            _, was_exec = _prevention_status_pure(alert)
+            sev_label = ("PREVENTED" if was_exec else "DRY-RUN") if preventions else str(alert.get("severity") or "ALERT")
+            merged_rows.append(
+                {
+                    "id": f"ws-alert-{idx}-{ts_short}",
+                    "time": ts_short,
+                    "event_id": eid_str,
+                    "source_ip": src_ip,
+                    "host": host,
+                    "user": user,
+                    "severity": sev_label,
+                    "score": score,
+                    "mitre": mitre,
+                    "details": reason_txt[:180],
+                    "raw": alert,
+                }
+            )
+            fresh_sources[src_ip] += 1
+        noise_ids = {"40961", "40962", "53504"}
+        signal_events = [e for e in live_events if str(e.get("event_id") or "") not in noise_ids]
+        ev_source = signal_events[-20:] if signal_events else live_events[-15:]
+        for idx, ev in enumerate(reversed(ev_source)):
+            ts_short = _format_local_timestamp(ev.get("timestamp"))
+            eid_str = str(ev.get("event_id") or "-")
+            host = str(ev.get("host") or "WINDOWS-HOST")
+            user = str(ev.get("username") or "").strip() or "-"
+            src = str(ev.get("source_channel") or "").replace("remote:", "") or "127.0.0.1"
+            merged_rows.append(
+                {
+                    "id": f"ws-ev-{idx}-{eid_str}-{ts_short}",
+                    "time": ts_short,
+                    "event_id": eid_str,
+                    "source_ip": src,
+                    "host": host,
+                    "user": user,
+                    "severity": "EVENT",
+                    "score": 0,
+                    "mitre": [str(m) for m in (ev.get("mitre_attack") or []) if str(m).strip()],
+                    "details": str(ev.get("detail") or "-")[:180],
+                    "raw": ev,
+                }
+            )
+            fresh_sources[src] += 1
+        if fresh_sources:
+            for k, v in fresh_sources.items():
+                if self._source_counts[k] < v:
+                    self._source_counts[k] = v
+        if merged_rows:
+            self._event_rows = merged_rows[:50]
+
     def get_snapshot(self) -> dict[str, Any]:
         with self._lock:
+            self._refresh_workspace_telemetry()
             cfg = self._load_config_safe()
             hw: HardwareConfig = cfg.hardware
             short_model = self._ai_model.split("-instruct")[0]
@@ -928,7 +1046,7 @@ class GlobalBanConsoleService:
                     elif raw_kind == "event":
                         raw_evt = "WINDOWS_EVENT"
                 evt = raw_evt
-                ts = str(rec.get("timestamp") or "")[:19].replace("T", " ")
+                ts = _format_local_timestamp(rec.get("timestamp"))
                 host_val = str(rec.get("host") or "").strip() or "-"
                 user_val = str(rec.get("username") or "").strip() or "-"
                 loc_display = _format_location_display(host_val, user_val)
@@ -1002,6 +1120,19 @@ class GlobalBanConsoleService:
                     )
 
         items.reverse()
+        alert_items = [x for x in items if x["kind"] == "LIVE_ALERT"]
+        noise_ids = {"40961", "40962", "53504"}
+        signal_events = [
+            x
+            for x in items
+            if x["kind"] != "LIVE_ALERT" and not set(x.get("event_ids") or []).issubset(noise_ids)
+        ]
+        chatter_events = [
+            x
+            for x in items
+            if x["kind"] != "LIVE_ALERT" and set(x.get("event_ids") or []).issubset(noise_ids)
+        ]
+        items = alert_items + signal_events + chatter_events
         sev_filter = severity.strip().upper()
         q_filter = query.strip().lower()
         if sev_filter and sev_filter != "ALL":

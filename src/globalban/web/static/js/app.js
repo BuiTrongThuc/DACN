@@ -547,6 +547,27 @@ setInterval(async () => {
     } finally {
       livePollBusy = false;
     }
+  } else if (state.route === "overview") {
+    livePollBusy = true;
+    try {
+      const previousSignature = JSON.stringify([
+        state.snapshot?.kpis,
+        state.snapshot?.recent_events?.[0]?.id,
+        state.snapshot?.recent_events?.[0]?.time,
+      ]);
+      const next = await api.getOverview();
+      const nextSignature = JSON.stringify([
+        next?.kpis,
+        next?.recent_events?.[0]?.id,
+        next?.recent_events?.[0]?.time,
+      ]);
+      state.snapshot = next;
+      if (previousSignature !== nextSignature) renderActiveView();
+    } catch {
+      // ignore transient poll error
+    } finally {
+      livePollBusy = false;
+    }
   }
 }, 3000);
 
