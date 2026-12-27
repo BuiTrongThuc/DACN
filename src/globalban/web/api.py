@@ -44,6 +44,11 @@ class ConfigPathPayload(BaseModel):
 class IpActionPayload(BaseModel):
     ip: str
     live: bool | None = None
+    ttl_seconds: int = Field(default=0, ge=0, le=86400)
+
+
+class UnblockAllPayload(BaseModel):
+    live: bool | None = None
 
 
 class ProxyStartPayload(BaseModel):
@@ -221,6 +226,11 @@ def create_web_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/prevention/unblock-all", dependencies=[Depends(verify_api_token)])
+    def prevention_unblock_all(payload: UnblockAllPayload | None = None) -> dict[str, Any]:
+        live_flag = payload.live if payload is not None else None
+        return service.unblock_all_firewall_rules(live=live_flag)
+
     @app.get("/api/audit", dependencies=[Depends(verify_api_token)])
     def audit_records(limit: int = Query(default=300, ge=1, le=2000)) -> dict[str, Any]:
         return service.get_audit_records(limit=limit)
@@ -232,7 +242,9 @@ def create_web_app(
     @app.post("/api/audit/approve-block", dependencies=[Depends(verify_api_token)])
     def audit_approve_block(payload: IpActionPayload) -> dict[str, Any]:
         try:
-            return service.approve_block_ip(payload.ip, live=payload.live)
+            return service.approve_block_ip(
+                payload.ip, live=payload.live, ttl_seconds=payload.ttl_seconds
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

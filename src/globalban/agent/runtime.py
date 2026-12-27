@@ -628,6 +628,7 @@ class AgentRuntime:
         sigma_detected = bool(anom_obs.get("sigma_detected", False))
 
         role = str(ctx_obs.get("user_role") or "general")
+        is_tech_baseline = bool(ctx_obs.get("is_technical_baseline", role == "dev"))
         is_off_hours = bool(ctx_obs.get("is_off_hours_activity", False))
         is_rare_exe = bool(ctx_obs.get("is_first_seen_or_rare_executable", False))
 
@@ -685,7 +686,7 @@ class AgentRuntime:
         elif (
             sigma_detected
             and not has_high_sigma
-            and role == "dev"
+            and (role == "dev" or (is_tech_baseline and not is_rare_exe and initial_score <= 25))
             and not is_off_hours
             and not decoded_b64
             and "persistence" not in kill_stages
@@ -694,7 +695,7 @@ class AgentRuntime:
             final_score = min(final_score, 20)
             verdict_type = "FALSE_POSITIVE_SUPPRESSED"
             rationale_parts.append(
-                "Phân xử Sigma vs. UEBA: Khử báo động giả (FP) của luật Sigma mức Low/Medium vì khớp thói quen lịch sử 5 ngày của Developer"
+                "Phân xử Sigma vs. UEBA (Context-Aware Hybrid): Khử báo động giả (FP) của luật Sigma mức Low/Medium vì khớp hồ sơ thói quen lịch sử sạch"
             )
 
         if verdict_type == "CONFIRMED_ANOMALY" and "cross_channel_correlation" in active_patterns:

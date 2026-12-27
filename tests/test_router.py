@@ -130,3 +130,32 @@ def test_infer_mitre_attack_covers_discovery_credential_and_defense_evasion():
     badge = format_mitre_badge(("T1082", "T1059.003"))
     assert "T1082 (System Information Discovery)" in badge
     assert badge.startswith("[MITRE:")
+
+
+def test_router_emits_allowlisted_service_and_task_active_response_commands():
+    ts = datetime(2026, 12, 27, tzinfo=timezone.utc)
+    svc_ev = WindowsEvent(
+        ts,
+        4688,
+        "Security",
+        {
+            "SubjectUserName": "redtest",
+            "ProcessId": "6120",
+            "CommandLine": 'sc.exe create "GlobalBanAuditSvc" binPath= "cmd.exe /c echo svc" start= demand',
+        },
+        host="WIN-RED-VM",
+    )
+    task_ev = WindowsEvent(
+        ts,
+        4688,
+        "Security",
+        {
+            "SubjectUserName": "redtest",
+            "CommandLine": 'schtasks.exe /create /tn "GlobalBanEvalTask" /tr "cmd.exe /c echo ok" /sc once /st 23:59 /f',
+        },
+        host="WIN-RED-VM",
+    )
+    actions = choose_prevention_actions((svc_ev, task_ev), risk_score=85)
+    cmds = [list(a.command) for a in actions]
+    assert ["sc", "stop", "GlobalBanAuditSvc"] in cmds
+    assert ["schtasks", "/Delete", "/TN", "GlobalBanEvalTask", "/F"] in cmds

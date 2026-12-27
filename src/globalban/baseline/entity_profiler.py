@@ -27,6 +27,51 @@ ADMIN_TOOL_NAMES = {
     "rundll32.exe", "regsvr32.exe", "mshta.exe", "bitsadmin.exe", "vssadmin.exe",
 }
 
+DEV_WORKFLOW_EXECUTABLES = {
+    "code.exe", "git.exe", "git-remote-https.exe", "antigravity ide.exe",
+    "devenv.exe", "pycharm64.exe", "idea64.exe", "node.exe", "python.exe",
+}
+
+SYSTEM_SERVICE_ACCOUNTS = {"system", "local service", "network service", "-"}
+
+
+def extract_context_user_and_command(fields: dict[str, Any]) -> tuple[str, str]:
+    """Extract User and Host Application command from PowerShell 4100/4103 ContextInfo if present."""
+    ctx = str(fields.get("ContextInfo") or "")
+    if not ctx:
+        return "", ""
+    ctx_user = ""
+    host_app = ""
+    for raw_line in ctx.splitlines():
+        key, sep, value = raw_line.partition("=")
+        if not sep:
+            continue
+        k = key.strip()
+        v = value.strip()
+        if k == "User" and v and not ctx_user:
+            ctx_user = v
+        elif k == "Host Application" and v and not host_app:
+            host_app = v
+    return ctx_user, host_app
+
+
+def normalize_command_signature(cmdline: str) -> str:
+    """Normalize a command line into a compact 3-token habitual template signature."""
+    cleaned = (cmdline or "").strip()
+    if not cleaned:
+        return ""
+    tokens: list[str] = []
+    for raw_tok in cleaned.replace('"', " ").replace("'", " ").split():
+        tok = raw_tok.strip().lower()
+        if not tok:
+            continue
+        if "\\" in tok or "/" in tok:
+            tok = Path(tok.replace("/", "\\")).name.lower() or tok
+        tokens.append(tok)
+        if len(tokens) >= 3:
+            break
+    return " ".join(tokens)[:96]
+
 
 @dataclass
 class EntityProfile:
@@ -51,6 +96,30 @@ class EntityProfile:
         if self.total_events == 0:
             return 0.0
         return round(self.admin_tools_count / self.total_events, 4)
+
+    @property
+    def is_technical_baseline(self) -> bool:
+        """Xác định thực thể có thói quen kỹ thuật/IT hợp lệ từ hồ sơ lịch sử sạch (không dựa cứng vào tên user)."""
+        if self.role == "vanphong":
+            return False
+        if self.role == "dev":
+            return True
+        if self.total_events < 4:
+            return False
+        if self.admin_tools_ratio >= 0.10:
+            return True
+        return any(exe in self.executables for exe in DEV_WORKFLOW_EXECUTABLES)
+
+    def is_familiar_command(self, cmdline: str, exe_name: str = "") -> bool:
+        """Kiểm tra dòng lệnh/tiến trình có khớp mẫu thói quen đã học trong Baseline hay không."""
+        sig = normalize_command_signature(cmdline)
+        first_tok = sig.split()[0] if sig else ""
+        exe_clean = Path(exe_name).name.lower() if exe_name else first_tok
+        if sig and sig in self.commandline_patterns:
+            return True
+        if first_tok and first_tok in self.commandline_patterns and (not exe_clean or exe_clean in self.executables):
+            return True
+        return False
 
     def is_off_hours(self, hour: int) -> bool:
         """Kiểm tra một khung giờ có phải là giờ bất thường (ngoài giờ làm việc) hay không."""
@@ -83,12 +152,14 @@ class EntityProfile:
             "host": self.host,
             "username": self.username,
             "role": self.role,
+            "is_technical_baseline": self.is_technical_baseline,
             "total_events": self.total_events,
             "active_days": sorted(list(self.active_days)),
             "hourly_distribution": dict(self.hourly_distribution),
             "working_hours_range": list(self.working_hours_range),
             "top_executables": dict(self.executables.most_common(10)),
             "top_process_chains": dict(self.process_chain_counts.most_common(10)),
+            "top_command_signatures": dict(self.commandline_patterns.most_common(15)),
             "admin_tools_ratio": self.admin_tools_ratio,
             "admin_tools_count": self.admin_tools_count,
             "top_directories": dict(self.working_directories.most_common(5)),
@@ -136,10 +207,18 @@ class EntityProfiler:
             ts = datetime.now()
 
         # Bỏ qua tài khoản hệ thống (SYSTEM, LOCAL SERVICE, NETWORK SERVICE) khi xây dựng hồ sơ người dùng
-        u_clean = (user or fields.get("TargetUserName") or fields.get("SubjectUserName") or "").lower()
+        ctx_user, ctx_cmd = extract_context_user_and_command(fields)
+        u_clean = (
+            user
+            or fields.get("TargetUserName")
+            or fields.get("SubjectUserName")
+            or fields.get("User")
+            or ctx_user
+            or ""
+        ).lower().strip()
         if "\\" in u_clean:
             u_clean = u_clean.split("\\")[-1]
-        if not u_clean or u_clean in {"system", "local service", "network service", "-"}:
+        if not u_clean or u_clean in SYSTEM_SERVICE_ACCOUNTS:
             return
 
         profile = self._get_or_create(host, u_clean)
@@ -150,7 +229,17 @@ class EntityProfiler:
         # Trích xuất tiến trình cha và con
         parent = fields.get("ParentImage") or fields.get("ParentProcessName") or ""
         child = fields.get("NewProcessName") or fields.get("Image") or fields.get("ProcessName") or ""
-        cmdline = fields.get("CommandLine") or ""
+        cmdline = (
+            getattr(event, "command_line", None)
+            or fields.get("CommandLine")
+            or fields.get("ScriptBlockText")
+            or ctx_cmd
+            or ""
+        )
+        if not child and ctx_cmd:
+            first_part = ctx_cmd.strip().strip("\"'").split()[0] if ctx_cmd.strip() else ""
+            if first_part.lower().endswith(".exe"):
+                child = first_part
 
         if child:
             child_name = Path(child).name.lower()
@@ -168,10 +257,12 @@ class EntityProfiler:
             profile.process_chain_counts[chain_key] += 1
 
         if cmdline:
-            # Rút gọn token lệnh
             short_cmd = cmdline.strip().split()[0].lower() if cmdline.strip() else ""
             if short_cmd:
                 profile.commandline_patterns[short_cmd] += 1
+            norm_sig = normalize_command_signature(cmdline)
+            if norm_sig:
+                profile.commandline_patterns[norm_sig] += 1
 
         dest_ip = fields.get("DestinationIp") or fields.get("IpAddress")
         dest_port = fields.get("DestinationPort")
@@ -220,6 +311,7 @@ class EntityProfiler:
                 working_hours_range=tuple(d.get("working_hours_range", [8, 18])),
                 executables=Counter(d.get("top_executables", {})),
                 process_chain_counts=Counter(d.get("top_process_chains", {})),
+                commandline_patterns=Counter(d.get("top_command_signatures", {})),
                 admin_tools_count=d.get("admin_tools_count", 0),
                 working_directories=Counter(d.get("top_directories", {})),
                 network_destinations=Counter(d.get("top_destinations", {})),

@@ -18,7 +18,12 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
-from globalban.baseline.entity_profiler import EntityProfile, EntityProfiler
+from globalban.baseline.entity_profiler import (
+    SYSTEM_SERVICE_ACCOUNTS,
+    EntityProfile,
+    EntityProfiler,
+    extract_context_user_and_command,
+)
 
 
 def calculate_shannon_entropy(text: str) -> float:
@@ -39,8 +44,14 @@ RECON_COMMANDS = {
 
 OBFUSCATION_INDICATORS = [
     "-encodedcommand", "-enc ", "-e ", "frombase64string",
-    "invoke-expression", "iex", "downloadstring", "iwr ", "bypass",
+    "invoke-expression", "iex(", "iex ", "downloadstring", "iwr ", "-executionpolicy bypass", "-ep bypass",
 ]
+
+HIGH_SIGNAL_SECURITY_EVENT_IDS = {1102, 4719, 4698, 4702, 4697, 7045, 4720, 4728, 4732, 1116, 1117, 10, 12, 13}
+LOLBIN_HTTP_DOWNLOADERS = {
+    "powershell.exe", "pwsh.exe", "cmd.exe", "certutil.exe", "bitsadmin.exe",
+    "mshta.exe", "regsvr32.exe", "rundll32.exe", "cscript.exe", "wscript.exe", "curl.exe",
+}
 
 
 @dataclass
@@ -82,7 +93,14 @@ class UEBAScorer:
         u = username or getattr(sample_ev, "username", "") or (sample_ev.get("username") if isinstance(sample_ev, dict) else "")
         fields_sample = getattr(sample_ev, "fields", {}) or (sample_ev.get("fields", {}) if isinstance(sample_ev, dict) else {})
         if not u:
-            u = fields_sample.get("TargetUserName") or fields_sample.get("SubjectUserName") or "unknown"
+            ctx_u, _ = extract_context_user_and_command(fields_sample)
+            u = (
+                fields_sample.get("TargetUserName")
+                or fields_sample.get("SubjectUserName")
+                or fields_sample.get("User")
+                or ctx_u
+                or "unknown"
+            )
         if "\\" in u:
             u = u.split("\\")[-1]
 
@@ -136,29 +154,112 @@ class UEBAScorer:
         # -------------------------------------------------------------
         rare_procs: set[str] = set()
         rare_chains: set[str] = set()
-        admin_cmd_count = 0
+        unique_admin_cmds: set[str] = set()
+        failed_logon_count = 0
+        max_unfamiliar_entropy = 0.0
+        u_is_non_system = u.lower().strip() not in SYSTEM_SERVICE_ACCOUNTS
 
         for ev in events:
+            eid = int(getattr(ev, "event_id", 0) or (ev.get("event_id", 0) if isinstance(ev, dict) else 0) or 0)
             f = getattr(ev, "fields", {}) or (ev.get("fields", {}) if isinstance(ev, dict) else {})
+            ctx_user, ctx_cmd = extract_context_user_and_command(f)
+            ev_user_raw = (
+                getattr(ev, "username", "")
+                or (ev.get("username") if isinstance(ev, dict) else "")
+                or f.get("TargetUserName")
+                or f.get("SubjectUserName")
+                or f.get("User")
+                or ctx_user
+                or ""
+            ).lower().strip()
+            if "\\" in ev_user_raw:
+                ev_user_raw = ev_user_raw.split("\\")[-1]
+
             parent = f.get("ParentImage") or f.get("ParentProcessName") or ""
             child = f.get("NewProcessName") or f.get("Image") or f.get("ProcessName") or ""
-            cmd = f.get("CommandLine") or ""
+            cmd = (
+                getattr(ev, "command_line", None)
+                or f.get("CommandLine")
+                or f.get("ScriptBlockText")
+                or ctx_cmd
+                or ""
+            )
+            cmd_lower = cmd.lower()
 
-            if child:
-                child_name = Path(child).name.lower()
+            # Bỏ qua lệnh thu thập telemetry Get-WinEvent của chính forwarder/monitor
+            if "get-winevent" in cmd_lower and ("filterhashtable" in cmd_lower or "toxml" in cmd_lower):
+                if not any(ind in cmd_lower for ind in OBFUSCATION_INDICATORS):
+                    continue
+
+            if eid == 4625:
+                failed_logon_count += 1
+                continue
+
+            if eid in {1102, 4719}:
+                score += 25
+                primary_technique = "T1070.001" if eid == 1102 else "T1562.002"
+                tactic = "defense-evasion"
+                deviation_factors.append(f"Sự kiện đơn lẻ can thiệp nhật ký kiểm toán (EventID {eid})")
+
+            if eid in {7045, 4697, 4698}:
+                score += 35
+                primary_technique = "T1053.005" if eid == 4698 else "T1543.003"
+                tactic = "persistence"
+                deviation_factors.append(f"Sự kiện tạo tác vụ/dịch vụ bám trụ hệ thống (EventID {eid})")
+
+            has_explicit_attack_tok = any(
+                tok in cmd_lower
+                for tok in (
+                    *OBFUSCATION_INDICATORS,
+                    "schtasks",
+                    "sc create",
+                    "sc.exe create",
+                    "currentversion\\run",
+                    "-urlcache",
+                    "certutil",
+                    "bitsadmin",
+                    "comsvcs.dll",
+                    "minidump",
+                    "lsass",
+                    "wevtutil cl",
+                    "clear-eventlog",
+                )
+            )
+
+            # Không quy chụp tiến trình nền của OS (SYSTEM/NETWORK SERVICE như svchost -> wmiprvse) cho user thường
+            if (
+                u_is_non_system
+                and ev_user_raw in {"system", "local service", "network service"}
+                and eid not in HIGH_SIGNAL_SECURITY_EVENT_IDS
+                and not has_explicit_attack_tok
+            ):
+                continue
+
+            child_name = Path(child).name.lower() if child else ""
+            if not child_name and cmd_lower:
+                first_tok = cmd.strip().strip("\"'").split()[0] if cmd.strip() else ""
+                if first_tok.lower().endswith(".exe"):
+                    child_name = Path(first_tok).name.lower()
+
+            if child_name and child_name != "conhost.exe":
                 if profile and profile.is_rare_executable(child_name):
                     rare_procs.add(child_name)
-                elif not profile and child_name in RECON_COMMANDS:
+                elif not profile and child_name.replace(".exe", "") in RECON_COMMANDS:
                     rare_procs.add(child_name)
 
-            if parent and child and profile and profile.is_rare_chain(parent, child):
-                rare_chains.add(f"{Path(parent).name.lower()} -> {Path(child).name.lower()}")
+            if (
+                parent
+                and child
+                and child_name != "conhost.exe"
+                and profile
+                and profile.is_rare_chain(parent, child)
+            ):
+                rare_chains.add(f"{Path(parent).name.lower()} -> {child_name}")
 
             # ---------------------------------------------------------
-            # Yếu tố 3: Dòng lệnh đặc trưng kỹ thuật tấn công (+15 đến +30đ)
+            # Yếu tố 3: Dòng lệnh đặc trưng kỹ thuật tấn công (+15 đến +35đ)
             # ---------------------------------------------------------
             if cmd:
-                cmd_lower = cmd.lower()
                 trigger_cmds.append(cmd)
 
                 # Obfuscation / Encoded PowerShell (T1059.001)
@@ -175,8 +276,15 @@ class UEBAScorer:
                     tactic = "persistence"
                     deviation_factors.append("Tạo tác vụ chạy ngầm Scheduled Task (schtasks /create)")
 
+                # Service Creation Persistence (T1543.003)
+                elif "sc create" in cmd_lower or "sc.exe create" in cmd_lower or "new-service" in cmd_lower:
+                    score += 35
+                    primary_technique = "T1543.003"
+                    tactic = "persistence"
+                    deviation_factors.append("Tạo dịch vụ hệ thống mới (sc create / New-Service)")
+
                 # Archive Exfiltration Staging (T1560.001 / T1074.001)
-                elif any(st_tok in cmd_lower for st_tok in ("compress-archive", "zip", "robocopy", "tar.exe", "xcopy")):
+                elif any(st_tok in cmd_lower for st_tok in ("compress-archive", ".zip", "robocopy", "tar.exe", "tar -c", "xcopy")):
                     score += 25
                     primary_technique = "T1560.001"
                     tactic = "collection"
@@ -189,66 +297,105 @@ class UEBAScorer:
                     tactic = "persistence"
                     deviation_factors.append("Cài đặt khóa khởi động cùng Windows (Registry Run Key Persistence)")
 
+                # LSASS / Credential Dumping (T1003.001) - sự kiện chữ ký đơn lẻ để High/Critical Sigma + ReAct #4 phân xử
+                elif any(cd_tok in cmd_lower for cd_tok in ("comsvcs.dll", "minidump", "lsass", "mimikatz", "sekurlsa")):
+                    score += 20
+                    primary_technique = "T1003.001"
+                    tactic = "credential-access"
+                    deviation_factors.append("Dấu hiệu truy cập bộ nhớ tiến trình nhạy cảm (cần đối chiếu chữ ký Critical)")
+
                 # Reconnaissance: System Discovery (T1082)
                 elif any(re_cmd in cmd_lower for re_cmd in ["systeminfo", "hostname", " ver"]):
-                    admin_cmd_count += 1
+                    unique_admin_cmds.add(" ".join(cmd_lower.replace('"', "").replace("'", "").split())[:220])
                     if not primary_technique:
                         primary_technique = "T1082"
                         tactic = "discovery"
 
                 # Reconnaissance: User Discovery (T1033 & T1087.001)
-                elif "whoami" in cmd_lower or "net user" in cmd_lower or "query user" in cmd_lower:
-                    admin_cmd_count += 1
+                elif "whoami" in cmd_lower or "net user" in cmd_lower or "net.exe user" in cmd_lower or "localgroup" in cmd_lower or "query user" in cmd_lower:
+                    unique_admin_cmds.add(" ".join(cmd_lower.replace('"', "").replace("'", "").split())[:220])
                     if not primary_technique:
                         primary_technique = "T1033" if "whoami" in cmd_lower else "T1087.001"
                         tactic = "discovery"
 
-                # Reconnaissance: Network Discovery (T1016 & T1049)
-                elif "ipconfig" in cmd_lower or "arp -a" in cmd_lower or "netstat" in cmd_lower:
-                    admin_cmd_count += 1
+                # Reconnaissance: Network / Process Discovery (T1016, T1049, T1057)
+                elif any(nd_tok in cmd_lower for nd_tok in ("ipconfig", "arp -a", "arp.exe -a", "netstat", "tasklist", "get-process")):
+                    unique_admin_cmds.add(" ".join(cmd_lower.replace('"', "").replace("'", "").split())[:220])
                     if not primary_technique:
-                        primary_technique = "T1016"
+                        primary_technique = "T1057" if ("tasklist" in cmd_lower or "get-process" in cmd_lower) else "T1016"
                         tactic = "discovery"
 
-                # LOLBin External Download / Payload Ingress (T1105)
-                elif any(lol_tok in cmd_lower for lol_tok in ("-urlcache", "http://", "https://", "bitsadmin", "certutil")):
+                # LOLBin External Download / Payload Ingress (T1105) - tránh bắt nhầm git.exe https://...
+                elif any(
+                    lol_tok in cmd_lower
+                    for lol_tok in ("-urlcache", "bitsadmin", "certutil", "downloadstring", "downloadfile", "invoke-webrequest", "iwr ", "wget ")
+                ) or (
+                    ("http://" in cmd_lower or "https://" in cmd_lower)
+                    and child_name in LOLBIN_HTTP_DOWNLOADERS
+                ):
                     score += 30
                     if not primary_technique:
                         primary_technique = "T1105"
                         tactic = "command-and-control"
                     deviation_factors.append("Tải tệp từ bên ngoài qua công cụ hệ thống LOLBin (certutil / urlcache)")
 
-                # Shannon Entropy Analysis for Obfuscated / High-Randomness Command Lines
-                cmd_entropy = calculate_shannon_entropy(cmd)
-                if len(cmd) >= 36 and cmd_entropy >= 4.35:
-                    entropy_bonus = 20 if cmd_entropy >= 4.7 else 15
-                    score += entropy_bonus
-                    deviation_factors.append(
-                        f"Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H={cmd_entropy:.2f} bits/char ≥ 4.35)"
-                    )
+                # Shannon Entropy: chỉ tính trên lệnh chưa nằm trong mẫu quen thuộc của Baseline (tối đa 1 lần / cửa sổ)
+                is_familiar_benign_cmd = (
+                    profile is not None
+                    and not has_explicit_attack_tok
+                    and profile.is_familiar_command(cmd, child_name)
+                )
+                if len(cmd) >= 36 and child_name != "conhost.exe" and not is_familiar_benign_cmd:
+                    cmd_entropy = calculate_shannon_entropy(cmd)
+                    if cmd_entropy > max_unfamiliar_entropy:
+                        max_unfamiliar_entropy = cmd_entropy
+
+        if max_unfamiliar_entropy >= 4.35:
+            entropy_bonus = 20 if max_unfamiliar_entropy >= 4.7 else 15
+            score += entropy_bonus
+            deviation_factors.append(
+                f"Độ ngẫu nhiên dòng lệnh cao bất thường (Shannon Entropy H={max_unfamiliar_entropy:.2f} bits/char ≥ 4.35)"
+            )
+
+        if failed_logon_count >= 5:
+            score += 75
+            primary_technique = "T1110.001"
+            tactic = "credential-access"
+            deviation_factors.append(f"Đăng nhập thất bại dồn dập ({failed_logon_count} sự kiện EventID 4625)")
 
         # Cộng điểm nếu tiến trình lạ đối với user văn phòng
         if rare_procs:
             if profile and profile.role == "vanphong":
                 score += 25
                 deviation_factors.append(f"Tiến trình mới chưa từng có trong lịch sử user văn phòng: {', '.join(list(rare_procs)[:3])}")
-            elif profile and profile.role == "dev":
-                # Đối với dev, nếu là lệnh lập trình quen thuộc thì giảm phạt, chỉ phạt nhẹ
+            elif profile and (profile.role == "dev" or profile.is_technical_baseline):
+                # Đối với thực thể kỹ thuật đã có lịch sử công cụ quản trị/lập trình thì chỉ phạt nhẹ
                 score += 10
-                deviation_factors.append(f"Tiến trình mới với user dev: {', '.join(list(rare_procs)[:3])}")
+                deviation_factors.append(f"Tiến trình mới với hồ sơ kỹ thuật: {', '.join(list(rare_procs)[:3])}")
             else:
                 score += 15
                 deviation_factors.append(f"Tiến trình lạ: {', '.join(list(rare_procs)[:3])}")
 
-        # Cộng điểm nếu có chuỗi Parent -> Child lạ
-        if rare_chains:
+        admin_cmd_count = len(unique_admin_cmds)
+
+        # Cộng điểm nếu có chuỗi Parent -> Child lạ (nhưng bỏ qua nếu lệnh nằm trong mẫu quen thuộc của hồ sơ kỹ thuật)
+        if rare_chains and not (profile and profile.is_technical_baseline and score == 0 and admin_cmd_count <= 2):
             score += 15
             deviation_factors.append(f"Chuỗi tiến trình bất thường: {', '.join(list(rare_chains)[:2])}")
 
         # -------------------------------------------------------------
         # Yếu tố 4: Dồn dập lệnh trinh sát (Burst Recon: +15 đến +25đ)
+        # (Khử nhiễu khi hồ sơ kỹ thuật chạy <= 2 lệnh kiểm tra định kỳ quen thuộc trong giờ làm)
         # -------------------------------------------------------------
-        if admin_cmd_count >= 2:
+        is_routine_tech_check = (
+            profile is not None
+            and profile.is_technical_baseline
+            and off_hours_events == 0
+            and not rare_procs
+            and admin_cmd_count <= 2
+            and score == 0
+        )
+        if admin_cmd_count >= 2 and not is_routine_tech_check:
             burst_penalty = min(25, admin_cmd_count * 10)
             score += burst_penalty
             deviation_factors.append(f"Thực thi dồn dập {admin_cmd_count} lệnh trinh sát hệ thống trong thời gian ngắn")

@@ -311,23 +311,36 @@ const actions = {
       showToast(err.message, "error");
     }
   },
-  async approveBlockIp(ip, live) {
+  async approveBlockIp(ip, live, ttlSeconds = 0) {
     try {
-      const res = await api.approveBlockIp(ip, live);
+      const res = await api.approveBlockIp(ip, live, ttlSeconds);
       showToast(res.message || `Processed IP block for ${ip}`, res.ok === false ? "error" : "ok");
       if (state.route === "audit") await actions.refreshAudit();
       if (state.route === "prevention") await actions.refreshPrevention();
+      if (state.route === "triage") await actions.refreshLive();
     } catch (err) {
       showToast(err.message, "error");
     }
   },
-  async rollbackIp(ip) {
-    if (!window.confirm(`Xác nhận hoàn tác (Rollback) rule Firewall cho IP ${ip}?`)) return;
+  async rollbackIp(ip, live = null, skipConfirm = false) {
+    if (!skipConfirm && !window.confirm(`Xác nhận hoàn tác (Rollback / Unblock) rule Firewall cho IP ${ip}?`)) return;
     try {
-      const res = await api.rollbackAuditIp(ip, null);
+      const res = await api.rollbackAuditIp(ip, live);
       showToast(res.message || `Rollback executed for ${ip}`, res.ok === false ? "error" : "ok");
       if (state.route === "audit") await actions.refreshAudit();
       if (state.route === "prevention") await actions.refreshPrevention();
+      if (state.route === "triage") await actions.refreshLive();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  },
+  async unblockAllFirewall(live = null) {
+    try {
+      const res = await api.unblockAllFirewall(live);
+      showToast(res.message || "Unblocked active GlobalBan firewall rules", res.ok === false ? "error" : "ok");
+      if (state.route === "audit") await actions.refreshAudit();
+      if (state.route === "prevention") await actions.refreshPrevention();
+      if (state.route === "triage") await actions.refreshLive();
     } catch (err) {
       showToast(err.message, "error");
     }

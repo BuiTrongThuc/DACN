@@ -32,6 +32,8 @@ def _make_service(tmp_path: Path) -> GlobalBanConsoleService:
 
 def test_health_and_token_auth_enforcement(tmp_path: Path) -> None:
     service = _make_service(tmp_path)
+    with (tmp_path / "config" / "config.yaml").open("a", encoding="utf-8") as cfg_f:
+        cfg_f.write("policy:\n  block_private_addresses: false\n")
     try:
         app = create_web_app(service, auth_token="secret-session-token")
         client = TestClient(app)
@@ -91,6 +93,8 @@ def test_live_alerts_null_safe_location_formatting(tmp_path: Path) -> None:
     )
 
     service = _make_service(tmp_path)
+    with (tmp_path / "config" / "config.yaml").open("a", encoding="utf-8") as cfg_f:
+        cfg_f.write("policy:\n  block_private_addresses: false\n")
     try:
         app = create_web_app(service, auth_token="tok")
         client = TestClient(app)
@@ -125,6 +129,8 @@ def test_remote_windows_events_appear_without_counting_as_alerts(tmp_path: Path)
     )
 
     service = _make_service(tmp_path)
+    with (tmp_path / "config" / "config.yaml").open("a", encoding="utf-8") as cfg_f:
+        cfg_f.write("policy:\n  block_private_addresses: false\n")
     try:
         app = create_web_app(service, auth_token="tok")
         client = TestClient(app)
@@ -163,6 +169,8 @@ def test_prevention_and_audit_verify_endpoints(tmp_path: Path) -> None:
     )
 
     service = _make_service(tmp_path)
+    with (tmp_path / "config" / "config.yaml").open("a", encoding="utf-8") as cfg_f:
+        cfg_f.write("policy:\n  block_private_addresses: false\n")
     try:
         app = create_web_app(service, auth_token="tok")
         client = TestClient(app)
@@ -185,6 +193,8 @@ def test_prevention_and_audit_verify_endpoints(tmp_path: Path) -> None:
 
 def test_config_ai_rejects_cloud_endpoints(tmp_path: Path) -> None:
     service = _make_service(tmp_path)
+    with (tmp_path / "config" / "config.yaml").open("a", encoding="utf-8") as cfg_f:
+        cfg_f.write("policy:\n  block_private_addresses: false\n")
     try:
         app = create_web_app(service, auth_token="tok")
         client = TestClient(app)
@@ -340,6 +350,8 @@ def test_live_alerts_prioritize_real_alerts_and_signals_over_powershell_chatter(
     alerts_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     service = _make_service(tmp_path)
+    with (tmp_path / "config" / "config.yaml").open("a", encoding="utf-8") as cfg_f:
+        cfg_f.write("policy:\n  block_private_addresses: false\n")
     try:
         app = create_web_app(service, auth_token="tok")
         client = TestClient(app)
@@ -359,6 +371,8 @@ def test_live_alerts_prioritize_real_alerts_and_signals_over_powershell_chatter(
 
 def test_benchmark_summary_run_and_sidebar_nav(tmp_path: Path) -> None:
     service = _make_service(tmp_path)
+    with (tmp_path / "config" / "config.yaml").open("a", encoding="utf-8") as cfg_f:
+        cfg_f.write("policy:\n  block_private_addresses: false\n")
     try:
         app = create_web_app(service, auth_token="tok")
         client = TestClient(app)
@@ -386,3 +400,118 @@ def test_benchmark_summary_run_and_sidebar_nav(tmp_path: Path) -> None:
         assert snap["kpis"]["benchmark_f1"] == 1.0
     finally:
         service.shutdown()
+
+
+def test_handoff_context_aware_hybrid_and_stage_unblock_all(tmp_path: Path) -> None:
+    handoff = tmp_path / "blue_handoff_cases.jsonl"
+    cases = [
+        {
+            "case_id": f"baseline-day-0{idx}",
+            "is_malicious": False,
+            "expected_detected": False,
+            "technique_id": None,
+            "host": "DESKTOP-LAB",
+            "username": "DESKTOP-LAB\\PC1",
+            "events": [
+                {
+                    "timestamp": f"2026-12-2{idx}T11:18:00Z",
+                    "event_id": 1,
+                    "provider": "Microsoft-Windows-Sysmon",
+                    "host": "DESKTOP-LAB",
+                    "username": "NETWORK SERVICE",
+                    "fields": {
+                        "Image": "C:\\Windows\\System32\\wbem\\WmiPrvSE.exe",
+                        "ParentImage": "C:\\Windows\\System32\\svchost.exe",
+                        "CommandLine": "C:\\Windows\\system32\\wbem\\wmiprvse.exe -secured -Embedding",
+                        "User": "NT AUTHORITY\\NETWORK SERVICE",
+                    },
+                },
+                {
+                    "timestamp": f"2026-12-2{idx}T11:18:01Z",
+                    "event_id": 1,
+                    "provider": "Microsoft-Windows-Sysmon",
+                    "host": "DESKTOP-LAB",
+                    "username": "PC1",
+                    "fields": {
+                        "Image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                        "ParentImage": "C:\\Windows\\explorer.exe",
+                        "CommandLine": "powershell.exe -NoProfile -Command Get-Service | Select-Object -First 5; Get-Process | Select-Object -First 5",
+                        "User": "DESKTOP-LAB\\PC1",
+                    },
+                },
+                {
+                    "timestamp": f"2026-12-2{idx}T11:18:02Z",
+                    "event_id": 1,
+                    "provider": "Microsoft-Windows-Sysmon",
+                    "host": "DESKTOP-LAB",
+                    "username": "PC1",
+                    "fields": {
+                        "Image": "C:\\Program Files\\Git\\cmd\\git.exe",
+                        "ParentImage": "C:\\App\\Code.exe",
+                        "CommandLine": '"C:\\Program Files\\Git\\cmd\\git.exe" fetch https://github.com/example/repo.git',
+                        "User": "DESKTOP-LAB\\PC1",
+                    },
+                },
+            ],
+        }
+        for idx in (1, 2, 3)
+    ]
+    cases.append(
+        {
+            "case_id": "atomic-T1059-001-test-01",
+            "is_malicious": True,
+            "expected_detected": True,
+            "technique_id": "T1059.001",
+            "host": "DESKTOP-LAB",
+            "username": "DESKTOP-LAB\\PC1",
+            "events": [
+                {
+                    "timestamp": "2026-12-26T11:25:00Z",
+                    "event_id": 1,
+                    "provider": "Microsoft-Windows-Sysmon",
+                    "host": "DESKTOP-LAB",
+                    "username": "PC1",
+                    "fields": {
+                        "Image": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+                        "CommandLine": "powershell.exe -NoProfile -EncodedCommand SQBFAFgAIAAoAE4AZQB3AC0ATwBiAGoAZQBjAHQA",
+                        "User": "DESKTOP-LAB\\PC1",
+                    },
+                }
+            ],
+        }
+    )
+    handoff.write_text("\n".join(json.dumps(c) for c in cases) + "\n", encoding="utf-8")
+
+    service = _make_service(tmp_path)
+    with (tmp_path / "config" / "config.yaml").open("a", encoding="utf-8") as cfg_f:
+        cfg_f.write("policy:\n  block_private_addresses: false\n")
+    try:
+        app = create_web_app(service, auth_token="tok")
+        client = TestClient(app)
+
+        bench = client.get("/api/benchmark", headers={"X-GlobalBan-Token": "tok"}).json()
+        real = bench["real_handoff_evaluation"]
+        assert real is not None
+        assert real["methods"]["sigma"]["fp"] == 3
+        assert real["methods"]["combined_sigma_ueba"]["fp"] == 0
+        assert real["methods"]["combined_sigma_ueba"]["tp"] == 1
+        assert real["real_f1"] == 1.0
+
+        blk = client.post(
+            "/api/audit/approve-block",
+            headers={"X-GlobalBan-Token": "tok"},
+            json={"ip": "192.168.52.134", "live": False, "ttl_seconds": 0},
+        )
+        assert blk.status_code == 200
+        assert blk.json()["ok"] is True
+
+        unb = client.post(
+            "/api/prevention/unblock-all",
+            headers={"X-GlobalBan-Token": "tok"},
+            json={"live": False},
+        )
+        assert unb.status_code == 200
+        assert "192.168.52.134" in unb.json()["unblocked_ips"]
+    finally:
+        service.shutdown()
+

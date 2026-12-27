@@ -56,11 +56,16 @@ export const api = {
   checkFirewall: () => request("/api/prevention/firewall-check", { method: "POST" }),
   rollbackPrevention: (ip, live = null) =>
     request("/api/prevention/rollback", { method: "POST", body: JSON.stringify({ ip, live }) }),
+  unblockAllFirewall: (live = null) =>
+    request("/api/prevention/unblock-all", { method: "POST", body: JSON.stringify({ live }) }),
 
   getAudit: (limit = 300) => request(`/api/audit?limit=${limit}`),
   verifyAuditChain: () => request("/api/audit/verify", { method: "POST" }),
-  approveBlockIp: (ip, live = null) =>
-    request("/api/audit/approve-block", { method: "POST", body: JSON.stringify({ ip, live }) }),
+  approveBlockIp: (ip, live = null, ttl_seconds = 0) =>
+    request("/api/audit/approve-block", {
+      method: "POST",
+      body: JSON.stringify({ ip, live, ttl_seconds: Number(ttl_seconds || 0) }),
+    }),
   rollbackAuditIp: (ip, live = null) =>
     request("/api/audit/rollback", { method: "POST", body: JSON.stringify({ ip, live }) }),
 

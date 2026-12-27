@@ -9,7 +9,8 @@
 #>
 param(
     [int]$IngestPort = 8765,
-    [string]$RuleName = "GlobalBan-Allow-VMware-Ingest-8765"
+    [string]$RuleName = "GlobalBan-Allow-VMware-Ingest-8765",
+    [switch]$SkipSmb
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,22 +29,27 @@ Write-Host "==================================================================" 
 Write-Host " GLOBALBAN - CAU HINH MAY THAT (MAIN) KET NOI VMWARE (RED TEAM)" -ForegroundColor Cyan
 Write-Host "==================================================================" -ForegroundColor Cyan
 
-# 1. Phat hien card mang VMware (VMnet8 NAT / VMnet1 Host-Only)
+# 1. Phat hien card mang VMware (VMnet8 NAT / VMnet1 Host-Only hoac Ethernet trong VMware Lab)
 $vmAdapters = Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
     $_.InterfaceAlias -match "VMware|VMnet"
 }
+if (-not $vmAdapters) {
+    $vmAdapters = Get-NetIPAddress -AddressFamily IPv4 | Where-Object {
+        $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*"
+    }
+}
 
 if (-not $vmAdapters) {
-    Write-Warning "Khong tim thay card mang ao VMware (VMnet1/VMnet8). Kiem tra da cai VMware Workstation chua."
+    Write-Warning "Khong tim thay card mang IPv4 hoat dong. Dung LocalSubnet."
     $subnets = @("LocalSubnet")
     $primaryIp = "127.0.0.1"
 } else {
-    Write-Host "`n[1] Phat hien card mang VMware tren may that:" -ForegroundColor Green
-    $subnets = @()
+    Write-Host "`n[1] Phat hien card mang Lab tren may Blue:" -ForegroundColor Green
+    $subnets = @("LocalSubnet")
     foreach ($nic in $vmAdapters) {
         $octets = $nic.IPAddress.Split(".")
         $subnet = "$($octets[0]).$($octets[1]).$($octets[2]).0/$($nic.PrefixLength)"
-        $subnets += $subnet
+        if ($subnets -notcontains $subnet) { $subnets += $subnet }
         Write-Host ("    * {0,-32} IP: {1,-16} Subnet: {2}" -f $nic.InterfaceAlias, $nic.IPAddress, $subnet)
     }
     $vmnet8 = $vmAdapters | Where-Object { $_.InterfaceAlias -match "VMnet8" } | Select-Object -First 1
@@ -71,16 +77,46 @@ New-NetFirewallRule `
     -Description "Allow GlobalBan VMware Red Team log forwarder to push Windows Event XML to Host" | Out-Null
 Write-Host "    [OK] Da tao rule '$RuleName' (TCP $IngestPort)." -ForegroundColor Green
 
-# 3. Bat Windows Audit Policy de bat su kien 4625 (SMB Brute Force) va 4688 (Process Creation + CommandLine)
-Write-Host "`n[3] Bat Windows Security Audit Policy (Logon + Process Creation)..." -ForegroundColor Green
-& auditpol.exe /set /subcategory:"Logon" /success:enable /failure:enable | Out-Null
-& auditpol.exe /set /subcategory:"Process Creation" /success:enable | Out-Null
+# 2b. Mo cong TCP 445 (SMB) CHI CHO dai mang Lab de bat Event 4625/5140 khi Red chay T1110/T1021.002
+if (-not $SkipSmb) {
+    $smbRule = "GlobalBan-Allow-VMware-SMB-445"
+    $existingSmb = Get-NetFirewallRule -DisplayName $smbRule -ErrorAction SilentlyContinue
+    if ($existingSmb) {
+        Remove-NetFirewallRule -DisplayName $smbRule | Out-Null
+    }
+    New-NetFirewallRule `
+        -DisplayName $smbRule `
+        -Direction Inbound `
+        -Protocol TCP `
+        -LocalPort 445 `
+        -RemoteAddress $subnets `
+        -Action Allow `
+        -Profile Any `
+        -Description "Allow Lab Red Team SMB auth/recon attempts so Blue logs EventID 4625/5140" | Out-Null
+    Write-Host "    [OK] Da mo cong SMB TCP 445 cho dai mang Lab ('$smbRule') -> Red quet SMB se sinh 4625/5140." -ForegroundColor Green
+}
+
+# 3. Bat Windows Audit Policy de bat su kien 4625 (SMB Brute Force), 5140 (File Share) va 4688 (Process Creation + CommandLine)
+Write-Host "`n[3] Bat Windows Security Audit Policy (Logon + File Share + Process Creation)..." -ForegroundColor Green
+& auditpol.exe /set /subcategory:"{0CCE9215-69AE-11D9-BED3-505054503030}" /success:enable /failure:enable | Out-Null
+& auditpol.exe /set /subcategory:"{0CCE9224-69AE-11D9-BED3-505054503030}" /success:enable /failure:enable | Out-Null
+& auditpol.exe /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:enable /failure:enable | Out-Null
 $regPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit"
 if (-not (Test-Path $regPath)) {
     New-Item -Path $regPath -Force | Out-Null
 }
 Set-ItemProperty -Path $regPath -Name "ProcessCreationIncludeCmdLine_Enabled" -Type DWord -Value 1
-Write-Host "    [OK] Da bat Logon Audit (4624/4625) va Process Creation CommandLine (4688)." -ForegroundColor Green
+Write-Host "    [OK] Da bat Logon Audit (4624/4625), File Share (5140) va Process Creation CommandLine (4688)." -ForegroundColor Green
+
+# 4. Dong bo gio UTC de cua so start_utc - end_utc khop voi Red Team
+Write-Host "`n[4] Dong bo dong ho he thong UTC (w32tm /resync)..." -ForegroundColor Green
+try {
+    Start-Service w32time -ErrorAction SilentlyContinue
+    & w32tm.exe /resync /force 2>&1 | Out-Null
+    Write-Host "    [OK] Gio UTC hien tai: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))" -ForegroundColor Green
+} catch {
+    Write-Warning "Khong the resync w32tm tu dong; kiem tra gio UTC thu cong: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+}
 
 Write-Host "`n==================================================================" -ForegroundColor Cyan
 Write-Host " HOAN TAT! CAC BUOC CHAY DEMO 2 MAY KHAC IP:" -ForegroundColor Yellow

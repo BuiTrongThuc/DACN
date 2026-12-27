@@ -143,6 +143,7 @@ class LiveMonitorEngine:
         alert_threshold: int = ALERT_THRESHOLD,
         critical_score: int = CRITICAL_SCORE,
         block_remote_agent_ip: bool | None = None,
+        auto_unblock_ttl_seconds: int = 0,
         quiet: bool = False,
     ) -> None:
         self.config = config or AppConfig()
@@ -151,6 +152,7 @@ class LiveMonitorEngine:
         self.action_audit_path = action_audit_path
         self.alert_threshold = alert_threshold
         self.critical_score = critical_score
+        self.auto_unblock_ttl_seconds = max(0, int(auto_unblock_ttl_seconds or 0))
         self.block_remote_agent_ip = (
             self.config.remote_ingest.block_remote_agent_ip
             if block_remote_agent_ip is None
@@ -490,6 +492,43 @@ class LiveMonitorEngine:
                     source_channel=source_channel,
                     mitre_attack=mitre_ids,
                 )
+                if (
+                    self.auto_unblock_ttl_seconds > 0
+                    and effective_ip is not None
+                    and any(
+                        p.action_type == "block_ip" and p.status in {"executed", "prevented_dry_run"}
+                        for p in preventions
+                    )
+                ):
+                    ttl_s = self.auto_unblock_ttl_seconds
+                    ip_to_unblock = effective_ip
+
+                    def _ttl_rollback() -> None:
+                        try:
+                            rb = self.enforcer.rollback_ip(ip_to_unblock, approved=True)
+                            self.action_logger.record(
+                                "ip_rollback_executed",
+                                action_type="rollback_ip",
+                                target=str(ip_to_unblock),
+                                host=display_host,
+                                username="TTL-Auto-Unblock",
+                                location=f"Windows Defender Firewall | Auto-TTL {ttl_s}s",
+                                approved=True,
+                                dry_run=not self.live_enforce,
+                                command=list(rb.command),
+                                message=rb.message,
+                            )
+                            if not self.quiet:
+                                print(
+                                    f"\n[{C.GREEN}TTL UNBLOCK{C.RESET}] "
+                                    f"Đã tự động gỡ chặn IP {ip_to_unblock} sau {ttl_s}s ({rb.message})"
+                                )
+                        except Exception:
+                            pass
+
+                    t_unblock = threading.Timer(float(ttl_s), _ttl_rollback)
+                    t_unblock.daemon = True
+                    t_unblock.start()
 
             if not self.quiet and self.total_events % 100 == 0:
                 elapsed = int(time.time() - self.start_time)
@@ -544,6 +583,12 @@ def _parse_args() -> argparse.Namespace:
         action="store_true",
         help="Chỉ nhận log từ VMware qua HTTP (không poll Event Log cục bộ)",
     )
+    parser.add_argument(
+        "--unblock-ttl",
+        type=int,
+        default=int(os.getenv("GLOBALBAN_AUTO_UNBLOCK_SECONDS", "0") or 0),
+        help="Tự động gỡ chặn Firewall sau N giây (VD: 180 khi Demo sân khấu; mặc định 0 = giữ nguyên)",
+    )
     return parser.parse_args()
 
 
@@ -571,6 +616,7 @@ def main() -> None:
         action_audit_path=action_audit_path,
         alert_threshold=ALERT_THRESHOLD,
         critical_score=CRITICAL_SCORE,
+        auto_unblock_ttl_seconds=args.unblock_ttl,
     )
 
     if baseline_path.exists():

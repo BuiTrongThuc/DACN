@@ -490,19 +490,27 @@ def build_investigative_registry(
         profile_data: dict[str, Any] = {}
         is_rare_exe = False
         is_off_hours = False
+        is_technical_baseline = False
         role = "general"
+        target_user_clean = user_filter.split("\\")[-1].lower().strip() if user_filter else ""
+        target_is_non_system = target_user_clean not in {"", "system", "local service", "network service"}
 
         if entity_profiler is not None and hasattr(entity_profiler, "get_profile"):
             prof = entity_profiler.get_profile(host_filter, user_filter)
             if prof is not None:
                 role = prof.role
+                is_technical_baseline = bool(getattr(prof, "is_technical_baseline", role == "dev"))
                 profile_data = prof.to_dict()
                 if exe_query:
                     is_rare_exe = prof.is_rare_executable(exe_query)
                 else:
                     for item in normalized_events:
+                        item_user = str(item.get("username") or "").split("\\")[-1].lower().strip()
+                        if target_is_non_system and item_user in {"system", "local service", "network service"}:
+                            continue
                         ex = item.get("executable", "")
-                        if ex and prof.is_rare_executable(ex):
+                        ex_base = str(ex).replace("/", "\\").rsplit("\\", 1)[-1].lower()
+                        if ex and ex_base != "conhost.exe" and prof.is_rare_executable(ex):
                             is_rare_exe = True
                             break
                 for item in normalized_events:
@@ -539,6 +547,7 @@ def build_investigative_registry(
             "host": host_filter,
             "username": user_filter,
             "user_role": role,
+            "is_technical_baseline": is_technical_baseline or role == "dev",
             "is_off_hours_activity": is_off_hours,
             "is_first_seen_or_rare_executable": is_rare_exe,
             "entity_profile": profile_data,

@@ -341,6 +341,7 @@ export function renderTriage(container, state, actions) {
         <button class="gb-btn ${data.running ? "gb-btn-danger" : "gb-btn-success"}" id="tr-toggle-live">
           ${data.running ? `■ ${esc(t("stop_live"))}` : `▶ ${esc(t("start_live"))}`}
         </button>
+        <button class="gb-btn gb-btn-warn" id="tr-unblock-red" title="Gỡ chặn nhanh IP Red Team trên Windows Firewall">🔓 Unblock IP</button>
         <button class="gb-btn" id="tr-refresh">↺ ${esc(t("refresh"))}</button>
       </div>
     </div>
@@ -423,6 +424,7 @@ export function renderTriage(container, state, actions) {
   `;
 
   container.querySelector("#tr-toggle-live")?.addEventListener("click", () => actions.toggleLiveMonitor(Boolean(data.running)));
+  container.querySelector("#tr-unblock-red")?.addEventListener("click", () => promptUnblockIpModal(state, actions));
   container.querySelector("#tr-refresh")?.addEventListener("click", () => actions.refreshLive());
   container.querySelectorAll("[data-tr-sev]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -670,6 +672,7 @@ export function renderPrevention(container, state, actions) {
       <div class="gb-page-actions">
         <button class="gb-btn gb-btn-primary" id="pv-fw-check">🔍 ${esc(t("check_fw"))}</button>
         <button class="gb-btn gb-btn-danger" id="pv-approve-block">🛡️ ${esc(t("approve_block"))}</button>
+        <button class="gb-btn gb-btn-warn" id="pv-unblock-ip">🔓 Unblock / Rollback</button>
         <button class="gb-btn" id="pv-refresh">↺ ${esc(t("refresh"))}</button>
       </div>
     </div>
@@ -778,6 +781,7 @@ export function renderPrevention(container, state, actions) {
 
   container.querySelector("#pv-fw-check")?.addEventListener("click", () => actions.checkFirewall());
   container.querySelector("#pv-approve-block")?.addEventListener("click", () => promptBlockIpModal(actions));
+  container.querySelector("#pv-unblock-ip")?.addEventListener("click", () => promptUnblockIpModal(state, actions));
   container.querySelector("#pv-refresh")?.addEventListener("click", () => actions.refreshPrevention());
   container.querySelector("#pv-mech-all")?.addEventListener("click", () => {
     state.prevAction = "";
@@ -1436,7 +1440,8 @@ export function promptBlockIpModal(actions) {
     title: "🛡️ Phê duyệt Chặn IP (Windows Defender Firewall)",
     bodyHtml: `
       <p style="color:var(--gb-text-secondary);">Hành động này sẽ đi qua PolicyGate &amp; PolicyGuard trước khi thực thi rule trên Windows Firewall.</p>
-      <div class="gb-field"><label>Target IP Address</label><input class="gb-input mono" id="modal-ip-input" placeholder="e.g. 198.41.0.4"></div>
+      <div class="gb-field"><label>Target IP Address</label><input class="gb-input mono" id="modal-ip-input" placeholder="e.g. 192.168.52.134"></div>
+      <div class="gb-field"><label>Auto-Unblock TTL (giây — đặt 180 khi Demo sân khấu, 0 = giữ nguyên)</label><input class="gb-input mono" id="modal-ip-ttl" type="number" min="0" max="86400" value="0"></div>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
         <input type="checkbox" id="modal-ip-live">
         <span style="color:var(--gb-critical);font-weight:600;">Execute LIVE Firewall Rule (dry_run = false)</span>
@@ -1450,10 +1455,53 @@ export function promptBlockIpModal(actions) {
   document.getElementById("modal-ip-cancel")?.addEventListener("click", closeModal);
   document.getElementById("modal-ip-confirm")?.addEventListener("click", () => {
     const ip = (document.getElementById("modal-ip-input")?.value || "").trim();
+    const ttl = Number(document.getElementById("modal-ip-ttl")?.value || 0);
     const live = Boolean(document.getElementById("modal-ip-live")?.checked);
     if (!ip) return showToast("Please enter an IP address", "warn");
     closeModal();
-    actions.approveBlockIp(ip, live);
+    actions.approveBlockIp(ip, live, ttl);
+  });
+}
+
+export function promptUnblockIpModal(state, actions) {
+  let suggestedIp = "";
+  const liveItems = Array.isArray(state?.liveData?.items) ? state.liveData.items : [];
+  for (const item of liveItems) {
+    const m = String(item.host || item.location_display || "").match(/\[(\d{1,3}(?:\.\d{1,3}){3})\]/);
+    if (m && m[1]) {
+      suggestedIp = m[1];
+      break;
+    }
+  }
+  const liveDefault = Boolean(state?.snapshot?.monitor?.live_mode);
+  openModal({
+    title: "🔓 Gỡ chặn IP / Rollback Windows Firewall (Stage Demo)",
+    bodyHtml: `
+      <p style="color:var(--gb-text-secondary);">Xóa rule <code>GlobalBan-AutoBlock-&lt;IP&gt;</code> trên Windows Defender Firewall để mở lại kết nối cho máy Red Team tiếp tục demo.</p>
+      <div class="gb-field"><label>IP Red Team cần gỡ chặn</label><input class="gb-input mono" id="modal-unblock-ip" value="${esc(suggestedIp)}" placeholder="e.g. 192.168.52.134"></div>
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+        <input type="checkbox" id="modal-unblock-live" ${liveDefault ? "checked" : ""}>
+        <span style="color:var(--gb-live);font-weight:600;">Xóa rule thật trên Windows Firewall (cần quyền Admin)</span>
+      </label>
+    `,
+    footerHtml: `
+      <button class="gb-btn" id="modal-unblock-cancel">Cancel</button>
+      <button class="gb-btn gb-btn-warn" id="modal-unblock-all">🔓 Gỡ toàn bộ GlobalBan-AutoBlock-*</button>
+      <button class="gb-btn gb-btn-primary" id="modal-unblock-confirm">Gỡ chặn IP này</button>
+    `,
+  });
+  document.getElementById("modal-unblock-cancel")?.addEventListener("click", closeModal);
+  document.getElementById("modal-unblock-all")?.addEventListener("click", () => {
+    const live = Boolean(document.getElementById("modal-unblock-live")?.checked);
+    closeModal();
+    actions.unblockAllFirewall(live);
+  });
+  document.getElementById("modal-unblock-confirm")?.addEventListener("click", () => {
+    const ip = (document.getElementById("modal-unblock-ip")?.value || "").trim();
+    const live = Boolean(document.getElementById("modal-unblock-live")?.checked);
+    if (!ip) return showToast("Nhập địa chỉ IP hoặc bấm Gỡ toàn bộ", "warn");
+    closeModal();
+    actions.rollbackIp(ip, live, true);
   });
 }
 

@@ -1320,9 +1320,12 @@ class GlobalBanConsoleService:
         audit = AuditLogger(self._audit_path())
         return enforcer, audit
 
-    def approve_block_ip(self, ip_str: str, live: bool | None = None) -> dict[str, Any]:
+    def approve_block_ip(
+        self, ip_str: str, live: bool | None = None, ttl_seconds: int = 0
+    ) -> dict[str, Any]:
         ip_obj = ip_address(ip_str.strip())
         live_active = self._live_mode if live is None else bool(live)
+        ttl_val = max(0, int(ttl_seconds or 0))
         enforcer, audit = self._build_enforcer(dry_run=not live_active)
         enf = enforcer.block_ip(ip_obj, risk_score=95, approved=True)
         if not enf.decision.allowed:
@@ -1334,26 +1337,49 @@ class GlobalBanConsoleService:
                 "message": "; ".join(enf.decision.reasons),
             }
         res = enf.result
+        ttl_note = f" (TTL tự gỡ sau {ttl_val}s)" if ttl_val > 0 else ""
         audit.record(
             "ip_blocked" if (res and res.blocked) else "block_dry_run",
             action_type="block_ip",
             target=str(ip_obj),
             host="WINDOWS-HOST",
             username="Operator-Approved",
-            location=f"Windows Defender Firewall | Rule: GlobalBan-AutoBlock-{ip_obj}",
+            location=f"Windows Defender Firewall | Rule: GlobalBan-AutoBlock-{ip_obj}{ttl_note}",
             score=95,
             approved=True,
             dry_run=not live_active,
             command=list(res.command) if res else [],
-            message=res.message if res else "",
+            message=(res.message if res else "") + ttl_note,
         )
+        if ttl_val > 0:
+            def _auto_unblock() -> None:
+                try:
+                    self.approve_rollback_ip(str(ip_obj), live=live_active)
+                    with self._lock:
+                        ts_now = time.strftime("%H:%M:%S")
+                        self._log_lines.append(
+                            {
+                                "text": f"[{ts_now}] [TTL Auto-Unblock] Đã tự động gỡ chặn IP {ip_obj} sau {ttl_val}s",
+                                "level": "react_ok",
+                            }
+                        )
+                        self._log_lines = self._log_lines[-300:]
+                        snap = self.get_snapshot()
+                    self._publish_event("snapshot", snap)
+                except Exception:
+                    pass
+
+            timer = threading.Timer(float(ttl_val), _auto_unblock)
+            timer.daemon = True
+            timer.start()
         return {
             "ok": True,
             "blocked": bool(res and res.blocked),
             "dry_run": not live_active,
             "ip": str(ip_obj),
+            "ttl_seconds": ttl_val,
             "command": list(res.command) if res else [],
-            "message": res.message if res else "",
+            "message": (res.message if res else "") + ttl_note,
         }
 
     def approve_rollback_ip(self, ip_str: str, live: bool | None = None) -> dict[str, Any]:
@@ -1383,6 +1409,72 @@ class GlobalBanConsoleService:
             "dry_run": not live_active,
             "command": list(res.command),
             "message": res.message,
+        }
+
+    def unblock_all_firewall_rules(self, live: bool | None = None) -> dict[str, Any]:
+        """Unblock all active GlobalBan-AutoBlock-* firewall rules and recorded IPs for rapid stage demo reset."""
+        live_active = self._live_mode if live is None else bool(live)
+        candidate_ips: list[str] = []
+
+        if self._ui_rollback_manager is not None:
+            for rec in self._ui_rollback_manager.active_records():
+                ip_s = str(rec.address)
+                if ip_s not in candidate_ips:
+                    candidate_ips.append(ip_s)
+
+        if live_active:
+            ok, rules, _ = inspect_active_windows_firewall_rules(prefix="GlobalBan-AutoBlock-")
+            if ok:
+                for rule in rules:
+                    rname = str(rule.get("rule_name") or "")
+                    if rname.startswith("GlobalBan-AutoBlock-"):
+                        ip_part = rname[len("GlobalBan-AutoBlock-") :].strip()
+                        try:
+                            ip_address(ip_part)
+                            if ip_part not in candidate_ips:
+                                candidate_ips.append(ip_part)
+                        except ValueError:
+                            continue
+
+        alerts_path = self._live_alerts_path()
+        if alerts_path.is_file():
+            try:
+                for line in reversed(alerts_path.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]):
+                    if not line.strip():
+                        continue
+                    obj = json.loads(line)
+                    for act in obj.get("prevention_actions") or []:
+                        if isinstance(act, dict) and act.get("action_type") == "block_ip":
+                            tgt = str(act.get("target") or "").strip()
+                            try:
+                                ip_address(tgt)
+                                if tgt not in candidate_ips:
+                                    candidate_ips.append(tgt)
+                            except ValueError:
+                                pass
+            except Exception:
+                pass
+
+        unblocked: list[str] = []
+        errors: list[str] = []
+        for ip_s in candidate_ips:
+            try:
+                self.approve_rollback_ip(ip_s, live=live_active)
+                unblocked.append(ip_s)
+            except Exception as exc:
+                errors.append(f"{ip_s}: {exc}")
+
+        return {
+            "ok": True,
+            "dry_run": not live_active,
+            "unblocked_ips": unblocked,
+            "count": len(unblocked),
+            "errors": errors,
+            "message": (
+                f"Đã gỡ chặn {len(unblocked)} IP ({', '.join(unblocked)})"
+                if unblocked
+                else "Không có IP nào đang bị chặn trong phiên hiện tại."
+            ),
         }
 
     # ── Audit & SHA-256 Hash Chain ────────────────────────────────────────────
@@ -1636,49 +1728,44 @@ class GlobalBanConsoleService:
 
     # ── Benchmark & Quantitative Evaluation ───────────────────────────────────
 
+    def _find_handoff_jsonl(self) -> Path | None:
+        candidates = (
+            self.root_dir / "data" / "atomic" / "blue_handoff_cases.jsonl",
+            self.root_dir / "data" / "blue_handoff_cases.jsonl",
+            self.root_dir / "blue_handoff_cases.jsonl",
+            self.root_dir / "data" / "atomic" / "cases.jsonl",
+        )
+        for cand in candidates:
+            if cand.is_file():
+                return cand
+        return None
+
     def _evaluate_real_handoff_locked(self) -> dict[str, Any] | None:
-        cases_jsonl = self.root_dir / "data" / "atomic" / "cases.jsonl"
-        if not cases_jsonl.is_file():
+        cases_jsonl = self._find_handoff_jsonl()
+        if cases_jsonl is None:
             return None
         try:
-            raw_cases: list[dict[str, Any]] = []
-            raw_case_events: dict[str, list[dict[str, Any]]] = {}
-            total_events = 0
-            for line in cases_jsonl.read_text(encoding="utf-8-sig").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                rec = json.loads(line)
-                cid = str(rec["case_id"])
-                events = list(rec.get("events") or [])
-                raw_cases.append(rec)
-                raw_case_events[cid] = events
-                total_events += len(events)
-            if not raw_cases:
-                return None
+            from globalban.evaluation.sigma_benchmark import evaluate_handoff_jsonl
 
+            res = evaluate_handoff_jsonl(
+                cases_jsonl,
+                dynamic_rules_path=self.root_dir / "rules" / "dynamic_sigma_generated.yml",
+                threshold=60,
+            )
             labeled_cases = load_labeled_cases(cases_jsonl)
             seq_report = evaluate_cases(labeled_cases)
-            profiler = EntityProfiler()
-            for rc in raw_cases:
-                if not bool(rc.get("is_malicious", rc.get("expected_detected", False))):
-                    for rev in raw_case_events.get(str(rc["case_id"]), []):
-                        profiler.fit_event(rev)
-
-            bench = SigmaBenchmark(
-                profiler=profiler,
-                ueba_scorer=UEBAScorer(profiler=profiler, threshold=60),
-                explainer=ExplainerAgent(),
-                dynamic_rules_path=self.root_dir / "rules" / "dynamic_sigma_generated.yml",
-            )
-            res = bench.run_benchmark(raw_cases, raw_case_events)
             cm = res["combined_metrics"]
+            try:
+                rel_src = str(cases_jsonl.relative_to(self.root_dir))
+            except ValueError:
+                rel_src = str(cases_jsonl)
             return {
-                "source_file": str(cases_jsonl.relative_to(self.root_dir)),
+                "source_file": rel_src,
+                "train_split_mode": res.get("train_split_mode", "benign_only_fit"),
                 "cases": res["total_cases"],
                 "malicious_cases": res["malicious_cases"],
                 "benign_cases": res["benign_cases"],
-                "total_events": total_events,
+                "total_events": res["total_events"],
                 "real_f1": cm["f1"],
                 "methods": {
                     "sigma": res["sigma_metrics"],

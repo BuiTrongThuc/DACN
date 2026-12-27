@@ -54,6 +54,7 @@ $auditSubcategories = [ordered]@{
     "Process Creation (4688)"                 = "{0CCE922B-69AE-11D9-BED3-505054503030}"
     "Logon (4624/4625)"                       = "{0CCE9215-69AE-11D9-BED3-505054503030}"
     "Special Logon (4672)"                    = "{0CCE921B-69AE-11D9-BED3-505054503030}"
+    "File Share - SMB Recon (5140/5145)"      = "{0CCE9224-69AE-11D9-BED3-505054503030}"
     "Other Object Access - Sched Task (4698)" = "{0CCE9227-69AE-11D9-BED3-505054503030}"
     "Security System Extension (4697)"        = "{0CCE9211-69AE-11D9-BED3-505054503030}"
     "User Account Management (4720)"          = "{0CCE9235-69AE-11D9-BED3-505054503030}"
@@ -94,10 +95,13 @@ if (-not $VerifyOnly) {
     Set-ItemProperty -Path "$modKey\ModuleNames" -Name "*" -Type String -Value "*"
     Write-Ok "ScriptBlockLogging + ModuleLogging (*)"
 
-    Write-Step "[4] Tang dung luong Event Log..."
+    Write-Step "[4] Tang dung luong Event Log & Dong bo gio UTC (w32tm /resync)..."
     & wevtutil.exe sl Security /ms:268435456 | Out-Null
     & wevtutil.exe sl "Microsoft-Windows-PowerShell/Operational" /ms:134217728 | Out-Null
     Write-Ok "Security = 256 MB, PowerShell/Operational = 128 MB"
+    Start-Service w32time -ErrorAction SilentlyContinue
+    & w32tm.exe /resync /force 2>&1 | Out-Null
+    Write-Ok "Gio UTC hien tai: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))"
 }
 
 Write-Step "[5] Kiem tra cau hinh hien tai..."

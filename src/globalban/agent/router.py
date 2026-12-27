@@ -290,7 +290,7 @@ def choose_prevention_actions(
             elif any(tok in cmd_line.lower() for tok in ("-enc", "encodedcommand", "invoke-expression", "downloadstring")):
                 exe_basename = "powershell.exe"
 
-        is_suspicious_process = event.event_id in {1, 4688, 4104} and (
+        is_suspicious_process = event.event_id in {1, 4688, 4104, 4103, 4100} and (
             risk_score >= 60
             or bool(plan.behavioral_indicators)
             or any(
@@ -367,9 +367,21 @@ def choose_prevention_actions(
                     )
                 )
 
-        # 4. Persistence via Windows Service (Event 7045)
+        # 4. Persistence via Windows Service (Event 7045, 4697 or sc create / New-Service command)
         service_name = (event.fields.get("ServiceName") or "").strip()
-        if event.event_id == 7045 or service_name:
+        if not service_name and cmd_line:
+            svc_match = re.search(
+                r"\bsc(?:\.exe)?\s+create\s+[\"']?([A-Za-z0-9_.\-]+)[\"']?",
+                cmd_line,
+                re.IGNORECASE,
+            ) or re.search(
+                r"\bnew-service\b.*?-name\s+[\"']?([A-Za-z0-9_.\-]+)[\"']?",
+                cmd_line,
+                re.IGNORECASE,
+            )
+            if svc_match:
+                service_name = svc_match.group(1)
+        if event.event_id in {7045, 4697} or service_name:
             target_service = service_name or "SuspiciousService"
             key = ("disable_service", target_service)
             if key not in seen_keys:
@@ -378,7 +390,7 @@ def choose_prevention_actions(
                     PreventionAction(
                         action_type="disable_service",
                         target=target_service,
-                        command=("sc.exe", "stop", target_service),
+                        command=("sc", "stop", target_service),
                         reason=f"Tự động dừng và vô hiệu hóa Service lạ '{target_service}' ({reason_text})",
                         mitre_attack=plan.mitre_attack or ("T1543.003",),
                     )
