@@ -67,6 +67,14 @@ export function renderBridgeSettings(root, ctx) {
           <input id="cfg-ar" type="checkbox" ${s.active_response ? "checked" : ""} style="width:18px;height:18px;accent-color:var(--crimson);" />
         </div>
 
+        <div class="switch-row" style="margin-bottom:10px;">
+          <div>
+            <div style="font-weight:600;">Auto-Export EVTX &amp; SHA-256 (Handoff)</div>
+            <div class="text-muted" style="font-size:11px;">Tự động xuất EVTX lọc theo XPath thời gian, băm SHA-256 và lưu cases.jsonl sau mỗi kỹ thuật Live</div>
+          </div>
+          <input id="cfg-export-evtx" type="checkbox" ${s.export_evtx !== false ? "checked" : ""} style="width:18px;height:18px;accent-color:var(--crimson);" />
+        </div>
+
         <div class="switch-row" style="margin-bottom:14px;">
           <div>
             <div style="font-weight:600;">Approved Live Execution (--approved)</div>
@@ -131,6 +139,7 @@ export function renderBridgeSettings(root, ctx) {
       cooldown: Number(root.querySelector("#cfg-cooldown").value),
       ingest_token: root.querySelector("#cfg-token").value.trim(),
       active_response: root.querySelector("#cfg-ar").checked,
+      export_evtx: root.querySelector("#cfg-export-evtx").checked,
       approved: root.querySelector("#cfg-approved").checked,
     };
     await api("/api/settings", { method: "POST", body: JSON.stringify(payload) });

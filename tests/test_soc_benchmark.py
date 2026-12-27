@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import ipaddress
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -22,7 +25,11 @@ from globalban.evaluation.sigma_benchmark import SigmaBenchmark
 from globalban.ingestion.evtx import _parse_event_xml
 from attack_simulator.core.engine import BuiltinGlobalBanEngine
 from soc_demo import build_demo_events
-from run_campaign import is_allowed_target_ip
+from run_campaign import (
+    export_evtx_and_hash_detailed,
+    is_allowed_target_ip,
+    record_executed_case,
+)
 
 
 def event(
@@ -50,10 +57,94 @@ def event(
 class SOCBenchmarkTests(unittest.TestCase):
     def test_target_ip_is_limited_to_the_blue_lab_subnet(self) -> None:
         self.assertTrue(is_allowed_target_ip("192.168.52.136"))
+        self.assertTrue(is_allowed_target_ip("192.168.17.1"))
         self.assertTrue(is_allowed_target_ip("127.0.0.1"))
-        self.assertFalse(is_allowed_target_ip("192.168.17.1"))
+        self.assertFalse(is_allowed_target_ip("10.0.0.1"))
+        self.assertFalse(is_allowed_target_ip("172.16.0.1"))
         self.assertFalse(is_allowed_target_ip("192.168.invalid"))
         self.assertFalse(is_allowed_target_ip("8.8.8.8"))
+        strict_subnet = ipaddress.ip_network("192.168.52.0/24")
+        self.assertFalse(is_allowed_target_ip("192.168.17.1", allowed_network=strict_subnet))
+
+    def test_export_evtx_does_not_create_fake_zero_byte_files_on_failure(self) -> None:
+        failed_proc = subprocess.CompletedProcess(args=["wevtutil.exe"], returncode=5, stdout="", stderr="Access is denied.")
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts = Path(tmp)
+            with patch("run_campaign.subprocess.run", return_value=failed_proc) as mocked_run:
+                exported, failed = export_evtx_and_hash_detailed(
+                    "atomic",
+                    "atomic-T1082",
+                    start_utc="2026-12-01T10:00:00Z",
+                    end_utc="2026-12-01T10:00:05Z",
+                    artifacts_root=artifacts,
+                )
+            self.assertEqual(exported, [])
+            self.assertEqual(len(failed), 4)
+            self.assertEqual(list((artifacts / "atomic" / "atomic-T1082").glob("*.evtx")), [])
+            self.assertFalse((artifacts / "hashes" / "atomic-T1082.csv").exists())
+            # Ensure XPath time filter was passed to wevtutil
+            first_cmd = mocked_run.call_args_list[0].args[0]
+            self.assertTrue(any(str(arg).startswith("/q:*[System[TimeCreated[") for arg in first_cmd))
+
+    def test_record_executed_case_upserts_metadata_incrementally(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts = Path(tmp)
+            with patch("run_campaign.export_evtx_and_hash_detailed", return_value=(["PowerShell.evtx"], ["Security"])):
+                record_executed_case(
+                    step_id=1,
+                    kind="baseline",
+                    case_id="baseline-01",
+                    tactic="initial-access",
+                    technique_id=None,
+                    technique_name="Baseline v1",
+                    executed_command="whoami",
+                    start_utc="2026-12-01T10:00:00Z",
+                    end_utc="2026-12-01T10:00:05Z",
+                    expected_events=[4688],
+                    is_malicious=False,
+                    target_ip="192.168.17.1",
+                    artifacts_root=artifacts,
+                )
+                # Upsert same case_id + add second case
+                record_executed_case(
+                    step_id=1,
+                    kind="baseline",
+                    case_id="baseline-01",
+                    tactic="initial-access",
+                    technique_id=None,
+                    technique_name="Baseline v2",
+                    executed_command="whoami /all",
+                    start_utc="2026-12-01T10:01:00Z",
+                    end_utc="2026-12-01T10:01:05Z",
+                    expected_events=[4688],
+                    is_malicious=False,
+                    target_ip="192.168.17.1",
+                    artifacts_root=artifacts,
+                )
+                record_executed_case(
+                    step_id=2,
+                    kind="atomic",
+                    case_id="atomic-T1082",
+                    tactic="discovery",
+                    technique_id="T1082",
+                    technique_name="System Info",
+                    executed_command="systeminfo",
+                    start_utc="2026-12-01T10:02:00Z",
+                    end_utc="2026-12-01T10:02:05Z",
+                    expected_events=[4688],
+                    is_malicious=True,
+                    target_ip="192.168.17.1",
+                    artifacts_root=artifacts,
+                )
+            gt = json.loads((artifacts / "metadata" / "red_ground_truth.json").read_text(encoding="utf-8"))
+            jsonl = [
+                json.loads(line)
+                for line in (artifacts / "metadata" / "cases.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual([r["case_id"] for r in gt], ["baseline-01", "atomic-T1082"])
+            self.assertEqual(gt[0]["technique_name"], "Baseline v2")
+            self.assertEqual([r["case_id"] for r in jsonl], ["baseline-01", "atomic-T1082"])
 
     def test_evtx_record_parser_preserves_detection_fields(self) -> None:
         event_record = _parse_event_xml(

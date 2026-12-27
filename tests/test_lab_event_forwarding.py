@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "redteam-harness"))
 
-from globalban.ingestion.evtx import WindowsEvent
+from globalban.ingestion.evtx import WindowsEvent, read_evtx_events, read_live_windows_events
 from attack_simulator.core.xml_utils import build_windows_event_xml
 from red_event_contract import (
     DEFAULT_BLUE_URL,
@@ -29,8 +29,17 @@ from red_event_contract import (
     build_case_envelopes,
     build_live_envelopes,
     event_envelope,
+    validate_ingest_url,
 )
-from globalban.ingestion.evtx import read_live_windows_events
+from red_forwarder import (
+    MAX_EVENT_XML_BYTES,
+    execute_allowlisted_response,
+    filter_safe_xml_events,
+    is_allowlisted_active_response,
+    poll_local_windows_xml,
+    validate_forwarder_server,
+)
+from globalban.ingestion.evtx import _parse_event_xml
 from send_demo_events import (
     _lookback_minutes,
     main,
@@ -385,6 +394,106 @@ class RedEventForwardingTests(unittest.TestCase):
         self.assertTrue(all(envelope["telemetry_mode"] == "evtx" for envelope in envelopes))
         expected_case_ref = "redcase-" + hashlib.sha256(b"case-1").hexdigest()[:16]
         self.assertTrue(all(envelope["case_id"] == expected_case_ref for envelope in envelopes))
+
+    def test_ingest_and_forwarder_urls_accept_lab_subnets_and_block_external_ips(self) -> None:
+        validate_ingest_url("https://192.168.52.136:8500/api/log")
+        validate_ingest_url("https://192.168.17.1:8500/api/log")
+        with self.assertRaises(ValueError):
+            validate_ingest_url("https://8.8.8.8:8500/api/log")
+        with self.assertRaises(ValueError):
+            validate_ingest_url("https://10.0.0.5:8500/api/log")
+
+        self.assertEqual(validate_forwarder_server("http://192.168.17.1:8765/"), "http://192.168.17.1:8765")
+        self.assertEqual(validate_forwarder_server("http://192.168.52.136:8765"), "http://192.168.52.136:8765")
+        self.assertEqual(validate_forwarder_server("http://127.0.0.1:8765"), "http://127.0.0.1:8765")
+        for bad_url in ("http://8.8.8.8:8765", "http://10.10.1.5:8765", "ftp://192.168.17.1:8765"):
+            with self.subTest(bad_url=bad_url), self.assertRaises(ValueError):
+                validate_forwarder_server(bad_url)
+
+    def test_forwarder_poll_survives_powershell_timeout(self) -> None:
+        timeout_exc = subprocess.TimeoutExpired(cmd=["powershell.exe"], timeout=20.0)
+        with patch("red_forwarder.subprocess.run", side_effect=timeout_exc):
+            records = poll_local_windows_xml(["Security"], lookback_seconds=10, timeout_seconds=20.0)
+        self.assertEqual(records, [])
+
+    def test_active_response_blocks_protected_services_and_processes(self) -> None:
+        # Critical services must never be stoppable
+        for svc in ("WinDefend", "EventLog", "mpssvc", "RpcSs", "BFE"):
+            self.assertFalse(is_allowlisted_active_response(["sc", "stop", svc]))
+        self.assertTrue(is_allowlisted_active_response(["sc", "stop", "GlobalBanAuditSvc"]))
+
+        # Microsoft system scheduled tasks must be blocked
+        self.assertFalse(
+            is_allowlisted_active_response(["schtasks", "/Delete", "/TN", "\\Microsoft\\Windows\\Defrag\\ScheduledDefrag", "/F"])
+        )
+        self.assertTrue(
+            is_allowlisted_active_response(["schtasks", "/Delete", "/TN", "GlobalBanEvalTask", "/F"])
+        )
+
+        # System PIDs and own PID must be blocked
+        self.assertFalse(is_allowlisted_active_response(["taskkill", "/F", "/PID", "4"]))
+        self.assertFalse(is_allowlisted_active_response(["taskkill", "/F", "/PID", str(os.getpid())]))
+
+        # Critical OS process image resolved at runtime must be blocked
+        with patch("red_forwarder._resolve_pid_image_name", return_value="lsass.exe"):
+            msg = execute_allowlisted_response(
+                {"action_type": "kill_process", "command": ["taskkill", "/F", "/PID", "99999"]},
+                enable_exec=True,
+            )
+        self.assertIn("Blocked (protected Windows process 'lsass.exe'", msg)
+
+    def test_read_evtx_events_enforces_utc_window_in_python(self) -> None:
+        start = datetime(2026, 12, 4, 10, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 12, 4, 10, 5, tzinfo=timezone.utc)
+        inside_xml = build_windows_event_xml(
+            provider="Microsoft-Windows-Security-Auditing",
+            computer="RED-LAB",
+            event_id=4688,
+            timestamp=start + timedelta(minutes=2),
+            data_fields={"NewProcessName": "powershell.exe", "SubjectUserName": "lab-user"},
+        )
+        outside_xml = build_windows_event_xml(
+            provider="Microsoft-Windows-Security-Auditing",
+            computer="RED-LAB",
+            event_id=4688,
+            timestamp=start + timedelta(hours=7),
+            data_fields={"NewProcessName": "notepad.exe", "SubjectUserName": "lab-user"},
+        )
+        completed = subprocess.CompletedProcess(
+            args=["powershell.exe"],
+            returncode=0,
+            stdout=json.dumps([inside_xml, outside_xml]),
+            stderr="",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            evtx_file = Path(tmp) / "Security.evtx"
+            evtx_file.write_bytes(b"ElfFile\x00")
+            with (
+                patch("globalban.ingestion.evtx.sys.platform", "win32"),
+                patch("globalban.ingestion.evtx.subprocess.run", return_value=completed),
+            ):
+                events = read_evtx_events(evtx_file, start, end)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].fields["NewProcessName"], "powershell.exe")
+
+    def test_xml_safety_guard_matches_blue_parser_limits(self) -> None:
+        valid_xml = "<Event><System><Provider Name='Security'/><EventID>5145</EventID><TimeCreated SystemTime='2026-12-27T10:00:00Z'/><Computer>RED</Computer></System><EventData><Data Name='ShareName'>\\\\*\\IPC$</Data><Data Name='RelativeTargetName'>svcctl</Data></EventData></Event>"
+        xxe_xml = "<!DOCTYPE foo [<!ENTITY xxe SYSTEM 'file:///C:/Windows/win.ini'>]>" + valid_xml
+        oversized_xml = "<Event>" + ("A" * (MAX_EVENT_XML_BYTES + 10)) + "</Event>"
+
+        safe, skipped = filter_safe_xml_events([valid_xml, xxe_xml, oversized_xml, ""])
+        self.assertEqual(safe, [valid_xml])
+        self.assertEqual(skipped, 3)
+
+        parsed = _parse_event_xml(valid_xml)
+        self.assertEqual(parsed.event_id, 5145)
+        self.assertEqual(parsed.fields["ShareName"], "\\\\*\\IPC$")
+        self.assertEqual(parsed.fields["RelativeTargetName"], "svcctl")
+
+        with self.assertRaisesRegex(ValueError, "DOCTYPE or ENTITY"):
+            _parse_event_xml(xxe_xml)
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            _parse_event_xml(oversized_xml)
 
 
 if __name__ == "__main__":

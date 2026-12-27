@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
-    [ValidatePattern('^192\.168\.52\.\d{1,3}$')]
-    [string]$BlueTeamIP = '192.168.52.136',
+    [ValidatePattern('^(192\.168\.\d{1,3}\.\d{1,3}|127\.0\.0\.1)$')]
+    [string]$BlueTeamIP = '192.168.17.1',
 
     [ValidateRange(1, 65535)]
     [int]$Port = 8500,

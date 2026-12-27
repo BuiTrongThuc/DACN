@@ -165,15 +165,32 @@ def test_evaluation_dataset_and_xml_inspector_in_tmp_path(console_client, tmp_pa
     assert "<Event" in insp["pretty_xml"]
 
 
-def test_atomic_handoff_and_static_assets(console_client) -> None:
-    client, _svc, token = console_client
+def test_atomic_handoff_and_static_assets(console_client, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, svc, token = console_client
     headers = {"X-GlobalBan-Token": token}
 
     atomic_resp = client.get("/api/atomic/list", headers=headers)
     assert atomic_resp.status_code == 200
     adata = atomic_resp.json()
     assert adata["summary"]["total_cases"] >= 1
-    assert len(adata["atomic_tests"]) >= 20
+    assert len(adata["atomic_tests"]) == 22
+
+    # export_evtx setting toggle works
+    upd = client.post("/api/settings", headers=headers, json={"export_evtx": False})
+    assert upd.status_code == 200
+    assert upd.json()["export_evtx"] is False
+
+    # export-handoff endpoint requires auth and invokes service method
+    assert client.post("/api/atomic/export-handoff").status_code == 401
+    monkeypatch.setattr(
+        svc,
+        "run_export_blue_handoff",
+        lambda: {"returncode": 0, "passed": True, "output": "OK", "output_path": "blue_handoff_cases.jsonl", "exists": True},
+    )
+    exp_resp = client.post("/api/atomic/export-handoff", headers=headers)
+    assert exp_resp.status_code == 200
+    assert exp_resp.json()["passed"] is True
+    assert "summary" in exp_resp.json()
 
     for asset in (
         "/static/styles.css",

@@ -175,10 +175,19 @@ def main() -> None:
         print(first_expl)
         print("=" * 80)
 
-    md_out_path = Path(__file__).resolve().parent / "comparison_sigma_vs_ueba.md"
-    json_out_path = Path(__file__).resolve().parent / "comparison_sigma_vs_ueba.json"
+    harness_dir = Path(__file__).resolve().parent
+    md_out_path = harness_dir / "comparison_sigma_vs_ueba.md"
+    json_out_path = harness_dir / "comparison_sigma_vs_ueba.json"
     benchmark.export_markdown_report(benchmark_results, md_out_path)
     json_out_path.write_text(json.dumps(benchmark_results, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    repo_root = harness_dir.parent
+    if (repo_root / "src" / "globalban").is_dir():
+        benchmark.export_markdown_report(benchmark_results, repo_root / "comparison_sigma_vs_ueba.md")
+        (repo_root / "comparison_sigma_vs_ueba.json").write_text(
+            json.dumps(benchmark_results, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
 
     print(f"\n[✓] Đã xuất báo cáo Markdown so sánh: {md_out_path.resolve()}")
     print(f"[✓] Đã xuất dữ liệu JSON so sánh    : {json_out_path.resolve()}")

@@ -19,6 +19,7 @@ export async function renderAtomicHandoff(root, ctx) {
       <div class="page-actions">
         <button id="atm-preflight" class="btn btn-cyan" type="button">${esc(t(lang, "run_preflight"))}</button>
         <button id="atm-validate" class="btn btn-emerald" type="button">${esc(t(lang, "run_validate"))}</button>
+        <button id="atm-export-handoff" class="btn btn-crimson" type="button">${esc(t(lang, "run_export_handoff"))}</button>
       </div>
     </div>
 
@@ -79,7 +80,7 @@ export async function renderAtomicHandoff(root, ctx) {
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">Approved Atomic Red Team Tests</h2>
+          <h2 class="card-title">Approved Atomic Red Team Tests (${esc(tests.length)})</h2>
           <span class="badge ${approved ? "badge-live" : "badge-safe"}">${approved ? "APPROVED" : "SAFE MODE"}</span>
         </div>
         <div class="table-wrap" style="max-height:340px;">
@@ -93,7 +94,7 @@ export async function renderAtomicHandoff(root, ctx) {
               </tr>
             </thead>
             <tbody>
-              ${tests.slice(0, 14).map((at) => `
+              ${tests.map((at) => `
                 <tr>
                   <td class="mono text-cyan">${esc(at.technique_id)}</td>
                   <td>${esc(at.name)}</td>
@@ -136,6 +137,19 @@ export async function renderAtomicHandoff(root, ctx) {
       ctx.atomicOutput = res.output || `(exit=${res.returncode})`;
       root.querySelector("#atm-output").textContent = ctx.atomicOutput;
       toast(res.passed ? "Handoff PASS 100%!" : "Phát hiện thiếu/sai lệch file handoff (xem chi tiết)", res.passed ? "success" : "warn");
+      await renderAtomicHandoff(root, ctx);
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  });
+
+  root.querySelector("#atm-export-handoff")?.addEventListener("click", async () => {
+    try {
+      toast("Đang đóng gói blue_handoff_cases.jsonl...", "warn");
+      const res = await api("/api/atomic/export-handoff", { method: "POST" });
+      ctx.atomicOutput = res.output || `(exit=${res.returncode})`;
+      toast(res.passed ? `Đã xuất gói bàn giao: ${res.output_path}` : "Xuất gói bàn giao có cảnh báo (xem chi tiết)", res.passed ? "success" : "warn");
+      await renderAtomicHandoff(root, ctx);
     } catch (err) {
       toast(err.message, "error");
     }

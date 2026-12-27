@@ -1,5 +1,11 @@
 const urlParams = new URLSearchParams(window.location.search);
 const urlToken = urlParams.get("token") || "";
+if (urlToken && window.history && typeof window.history.replaceState === "function") {
+  urlParams.delete("token");
+  const cleanQs = urlParams.toString();
+  const cleanUrl = `${window.location.pathname}${cleanQs ? `?${cleanQs}` : ""}${window.location.hash}`;
+  window.history.replaceState(null, "", cleanUrl);
+}
 
 export async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});

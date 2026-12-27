@@ -11,30 +11,23 @@ Nhánh `redteam-toolkit` chứa **toàn bộ công cụ thực chiến phía Red
 
 ```
 redteam-toolkit/
-├── redteam-harness/              # 🔴 BỘ CÔNG CỤ RED TEAM HARNESS & GUI CONSOLE
-│   ├── run_campaign.py           # Bộ điều phối 24 kỹ thuật ATT&CK (9 Tactics), xuất EVTX thật & băm SHA-256
-│   ├── redteam_gui.py            # Giao diện SOC-style Console (PySide6) — Chạy tuần tự & Nút DỪNG khẩn cấp
+├── attack_globalban_studio.py    # 🖥️ Entrypoint chính: Enterprise WebView2 & FastAPI Console (hoặc --web-only / --cli)
+├── redteam_web/                  # Giao diện điều hành Red Team hiện đại (FastAPI REST + SSE + Edge WebView2)
+├── redteam-harness/              # 🔴 BỘ CÔNG CỤ RED TEAM HARNESS & TELEMETRY AGENT
+│   ├── run_campaign.py           # Bộ điều phối 24 kỹ thuật ATT&CK (9 Tactics), lọc EVTX theo XPath & băm SHA-256
+│   ├── red_forwarder.py          # Agent đọc Event Log realtime (FilterHashtable) đẩy XML sang Blue Team (:8765)
+│   ├── export_blue_handoff.py    # Xuất gói chuẩn blue_handoff_cases.jsonl bàn giao Blue Team
 │   ├── validate_handoff.py       # Kiểm chuẩn toàn vẹn gói bằng chứng SHA-256 trước khi giao Blue Team
-│   ├── simulate_normal_days.py   # Sinh 5 ngày log hành vi văn phòng bình thường (Multi-day Baseline)
-│   ├── bridge_evaluate.py        # Cầu nối nạp EVTX thật vào GlobalBan → Báo cáo Precision / Recall / F1
+│   ├── simulate_normal_days.py   # Sinh log hành vi văn phòng bình thường (Multi-day Baseline)
+│   ├── send_demo_events.py       # Chuyển tiếp sự kiện JSON v1 qua HTTPS (:8500/api/log)
+│   ├── bridge_evaluate.py        # Cầu nối nạp EVTX thật vào GlobalBan → Báo cáo Sigma vs. UEBA
+│   ├── redteam_gui.py            # Giao diện Qt/PySide6 dự phòng (Legacy Desktop Console)
 │   ├── package_for_vm.ps1        # Script đóng gói công cụ thành zip để triển khai lên máy ảo nạn nhân
 │   ├── deploy_on_vm.bat          # Batch script cài đặt nhanh trên Windows 11 VM
 │   └── artifacts/                # 📦 Bằng chứng thực nghiệm (Manifest, CSV SHA-256, Ground-Truth)
-│       ├── baseline/             # EVTX & manifest hành vi bình thường
-│       ├── atomic/               # EVTX & manifest từng đòn tấn công ATT&CK
-│       ├── hashes/               # Chữ ký số SHA-256 từng file chống giả mạo
-│       └── metadata/             # red_ground_truth.json & cases.jsonl
-├── attack_simulator/             # Trình mô phỏng & phân tích dữ liệu Windows Event Log
-├── attack_globalban_studio.py    # Giao diện Studio phân tích nâng cao (Tkinter)
-├── bridge_evaluate.py            # Cầu nối đối chuẩn tại thư mục gốc
-├── comparison_sigma_vs_ueba.md   # Báo cáo Sigma, UEBA và kết hợp trên cùng dữ liệu
-├── comparison_sigma_vs_ueba.json # Chỉ số, thời gian xử lý và kết quả theo từng ca
-└── src/globalban/                # Các module lõi phục vụ đánh giá hành vi
-    ├── ai_agent/                 # Agent SOC ReAct chạy local bằng Ollama
-    ├── baseline/                 # Per-(User, Host) Behavioral Profiler đa ngày
-    ├── detector/                 # UEBA Anomaly Scorer (0–100) theo độ hiếm và chuỗi sự kiện
-    ├── evaluation/               # Danh mục đối chứng 14 Sigma Rules
-    └── ingestion/                # Đọc Windows Security & Sysmon EVTX
+├── attack_simulator/             # Service điều phối chung (RLock) & trình sinh dữ liệu Windows Event XML
+├── bridge_evaluate.py            # Wrapper gọi redteam-harness/bridge_evaluate.py tại thư mục gốc
+└── src/globalban/                # Các module lõi đọc EVTX, AI Agent SOC local (Ollama) & Sigma/UEBA benchmark
 ```
 
 ---
@@ -70,20 +63,23 @@ redteam-toolkit/
 
 ---
 
-## 🖥️ Giao diện Red Team Studio (PySide6)
+## 🖥️ Giao diện Red Team Attack Console (Edge WebView2 + FastAPI)
 
-Khởi động giao diện điều khiển thực chiến:
+Khởi động giao diện điều hành thực chiến hiện đại (tự động gắn loopback `127.0.0.1` kèm token phiên bảo mật):
 
 ```powershell
+python .\attack_globalban_studio.py
+# Hoặc mở trên trình duyệt mặc định:
+python .\attack_globalban_studio.py --web-only
+# Giao diện PySide6 dự phòng trên VM không có WebView2:
 python .\redteam-harness\redteam_gui.py
 ```
 
-Ô **Target IP** mặc định là `192.168.52.136` theo IP Blue Team trong ảnh `ipconfig`; có thể đổi theo IP adapter lab thực tế. GUI và CLI chỉ chấp nhận `192.168.52.0/24` hoặc `127.0.0.1`.
+Ô **Target Blue IP** mặc định là `192.168.17.1` (cổng VMnet8 host hoặc đổi sang `192.168.52.136` tùy cấu hình mạng Lab). Toàn bộ GUI, CLI và Forwarder đều có rào chắn Safe-guard chỉ chấp nhận dải mạng Lab cô lập `192.168.0.0/16` (tùy biến qua `GLOBALBAN_LAB_SUBNET`) hoặc `127.0.0.1`.
 
-* **24 Nút kỹ thuật:** Kích hoạt riêng lẻ từng bài kiểm thử với trạng thái trực quan (🔵 Waiting, 🟡 Running, 🟢 Done, 🔴 Failed).
-* **Nút `[🚀 CHẠY TOÀN BỘ (24 BÀI)]`:** Tự động điều phối toàn bộ chiến dịch tuần tự với thời gian giãn cách Cooldown tùy chỉnh.
-* **Nút `[⏹ DỪNG]`:** Ngắt khẩn cấp ngay lập tức chiến dịch đang chạy, an toàn cho hệ thống lab.
-* **Bảng điều khiển tích hợp:** Nút kiểm tra toàn vẹn SHA-256 (`validate_handoff`), nạp đánh giá đối sánh Sigma vs. UEBA (`bridge_evaluate`), và mở nhanh thư mục lưu trữ `artifacts/`.
+* **Attack Command & Live Forwarder:** Giám sát độ trễ kết nối tới máy Blue Team (`:8765` / `:8500` / `:445`), tự phát hiện khi bị Firewall cô lập, bật/tắt `red_forwarder.py` đẩy Windows Event XML theo thời gian thực.
+* **MITRE ATT&CK Matrix (24 kỹ thuật / 9 Tactics):** Xem trước payload (Dry-Run Safe Mode) hoặc thực thi trực tiếp khi đã bật `--approved`, tự động xuất `.evtx` lọc theo khung thời gian XPath và ghi chữ ký số SHA-256.
+* **Atomic & Handoff:** Chạy `preflight.ps1`, chạy đủ 22 bài Atomic được phê duyệt, kiểm chuẩn SHA-256 (`validate_handoff.py`) và đóng gói một chạm `blue_handoff_cases.jsonl` (`export_blue_handoff.py`).
 
 ---
 
@@ -187,6 +183,6 @@ Hai nhóm phát triển song hành, không đồng nghĩa mọi thành phần đ
 
 ## 🔒 Quy chuẩn an toàn & Pháp chứng số
 
-1. **Safe-guard bắt buộc:** Chỉ cho phép thực thi nhắm vào dải mạng lab VMware NAT `192.168.52.0/24`, yêu cầu cờ xác nhận `--approved`.
-2. **Tính toàn vẹn bằng chứng (Forensic Integrity):** Mỗi tệp `.evtx` xuất ra được băm SHA-256 tức thì vào file `.csv`. Bộ kiểm chuẩn `validate_handoff.py` tự động xác thực đối chứng trước khi bàn giao Blue Team.
-3. **Dọn dẹp tự động (Auto-Cleanup):** Các tác vụ tạo Scheduled Task, Registry Key, Service hay thư mục nén tạm đều được lập trình dọn dẹp sạch sẽ ngay sau khi sinh bằng chứng telemetry.
+1. **Safe-guard bắt buộc:** Chỉ cho phép thực thi nhắm vào dải mạng lab cô lập `192.168.0.0/16` (có thể khóa chặt về `/24` qua biến môi trường `GLOBALBAN_LAB_SUBNET`) hoặc `127.0.0.1`, yêu cầu cờ xác nhận `--approved`.
+2. **Tính toàn vẹn bằng chứng (Forensic Integrity):** Mỗi tệp `.evtx` thật xuất ra (lọc theo XPath thời gian, không tạo file giả khi thiếu quyền) được băm SHA-256 tức thì vào file `.csv` và lưu metadata tăng dần sau từng ca. Bộ kiểm chuẩn `validate_handoff.py` tự động xác thực đối chứng trước khi xuất `blue_handoff_cases.jsonl` bàn giao Blue Team.
+3. **Dọn dẹp & Bảo vệ hệ thống (Auto-Cleanup & OS Denylist):** Các tác vụ tạo Scheduled Task, Registry Key, Service hay thư mục nén tạm đều nằm trong khối `try...finally` tự dọn dẹp sạch sẽ; chế độ `--active-response` của `red_forwarder.py` áp dụng cả allowlist lệnh lẫn denylist bảo vệ các tiến trình và dịch vụ cốt lõi của Windows (`lsass.exe`, `EventLog`, `WinDefend`, `mpssvc`...).

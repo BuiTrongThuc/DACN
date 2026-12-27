@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -17,6 +18,8 @@ DEFAULT_LIVE_EVENT_LOGS = (
     "Microsoft-Windows-PowerShell/Operational",
 )
 MAX_LIVE_RECORDS_PER_LOG = 101
+MAX_EVENT_XML_BYTES = 262_144
+_FORBIDDEN_XML_DECL_RE = re.compile(r"<!\s*(DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -29,8 +32,16 @@ class WindowsEvent:
     provider: str = "unknown"
 
 
+def _safe_parse_xml(payload: str) -> ET.Element:
+    if len(payload.encode("utf-8", errors="replace")) > MAX_EVENT_XML_BYTES:
+        raise ValueError(f"EVTX XML payload exceeds {MAX_EVENT_XML_BYTES} bytes")
+    if _FORBIDDEN_XML_DECL_RE.search(payload):
+        raise ValueError("EVTX XML payload contains forbidden DOCTYPE or ENTITY declaration")
+    return ET.fromstring(payload)
+
+
 def _parse_event_xml(payload: str) -> WindowsEvent:
-    root = ET.fromstring(payload)
+    root = _safe_parse_xml(payload)
     system = next(
         (element for element in root if element.tag.rsplit("}", 1)[-1] == "System"),
         None,
@@ -90,9 +101,11 @@ def read_evtx_events(
         raise RuntimeError("EVTX reading requires Windows PowerShell and Windows Event Log")
 
     script = r"""
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $OutputEncoding
 $filter = @{ Path = $env:SOC_EVTX_PATH }
-if ($env:SOC_START -ne '') { $filter.StartTime = [datetime]::Parse($env:SOC_START).ToUniversalTime() }
-if ($env:SOC_END -ne '') { $filter.EndTime = [datetime]::Parse($env:SOC_END).ToUniversalTime() }
+if ($env:SOC_START -ne '') { $filter.StartTime = [DateTimeOffset]::Parse($env:SOC_START).LocalDateTime }
+if ($env:SOC_END -ne '') { $filter.EndTime = [DateTimeOffset]::Parse($env:SOC_END).LocalDateTime }
 try {
   $records = @(Get-WinEvent -FilterHashtable $filter -Oldest -MaxEvents 100000 -ErrorAction Stop |
     ForEach-Object { $_.ToXml() })
@@ -113,6 +126,7 @@ try {
         encoding="utf-8",
         errors="replace",
         env=env,
+        timeout=60.0,
         check=False,
     )
     if result.returncode:
@@ -125,7 +139,12 @@ try {
         records = [records]
     if not isinstance(records, list):
         raise ValueError(f"Unexpected EVTX reader response for {evtx_path.name}")
-    return [_parse_event_xml(record) for record in records]
+    parsed_events = [_parse_event_xml(record) for record in records]
+    if start is not None and start.tzinfo is not None:
+        parsed_events = [ev for ev in parsed_events if ev.timestamp >= start]
+    if end is not None and end.tzinfo is not None:
+        parsed_events = [ev for ev in parsed_events if ev.timestamp <= end]
+    return parsed_events
 
 
 def read_live_windows_events(
@@ -143,6 +162,8 @@ def read_live_windows_events(
 
     script = r"""
 $ErrorActionPreference = 'Stop'
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $OutputEncoding
 $start = [DateTimeOffset]::Parse($env:SOC_START).LocalDateTime
 $end = [DateTimeOffset]::Parse($env:SOC_END).LocalDateTime
 $logNames = @($env:SOC_LOG_NAMES -split '[\r\n]+' | Where-Object {
@@ -175,6 +196,7 @@ ConvertTo-Json -InputObject $records.ToArray() -Compress
         encoding="utf-8",
         errors="replace",
         env=env,
+        timeout=60.0,
         check=False,
     )
     if result.returncode:

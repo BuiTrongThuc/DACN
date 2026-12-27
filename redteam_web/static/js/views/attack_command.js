@@ -16,7 +16,7 @@ export function renderAttackCommand(root, ctx) {
   const recallSeries = hist.map((x) => x.recall);
   const latSeries = hist.map((x) => x.latency_ms);
 
-  const recallStr = kpis.blue_recall_pct != null ? `${kpis.blue_recall_pct}%` : "100.0%";
+  const recallStr = kpis.blue_recall_pct != null ? `${kpis.blue_recall_pct}%` : "—";
   const latStr = bridge.latency_ms != null ? `${bridge.latency_ms} ms` : "—";
   const fwBlocked = Boolean(kpis.firewall_blocked || bridge.firewall_blocked);
 

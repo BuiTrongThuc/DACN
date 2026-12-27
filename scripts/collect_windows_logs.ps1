@@ -26,15 +26,18 @@ $ErrorActionPreference = 'Stop'
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
 $projectRoot = Split-Path -Parent $scriptDir
 if (-not $OutputRoot) {
-    $OutputRoot = Join-Path $projectRoot 'artifacts'
+    if (Test-Path (Join-Path $projectRoot 'redteam-harness')) {
+        $OutputRoot = Join-Path $projectRoot 'redteam-harness\artifacts'
+    } else {
+        $OutputRoot = Join-Path $projectRoot 'artifacts'
+    }
 }
 if (-not $MetadataPath) {
-    $MetadataPath = Join-Path $projectRoot 'metadata\cases.jsonl'
+    $MetadataPath = Join-Path $OutputRoot 'metadata\cases.jsonl'
 }
 
 $destination = Join-Path $OutputRoot (Join-Path $Kind $CaseId)
-$rootKindDest = Join-Path $projectRoot (Join-Path $Kind $CaseId)
-New-Item -ItemType Directory -Force -Path $destination, $rootKindDest | Out-Null
+New-Item -ItemType Directory -Force -Path $destination | Out-Null
 
 if ($Kind -eq 'baseline' -and (-not $StartUtc)) {
     $StartUtc = (Get-Date).AddSeconds(-1).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
@@ -69,8 +72,8 @@ foreach ($channel in $channels) {
         & wevtutil.exe epl $channel.Name $path $xpathQuery 2>$null
         if ($LASTEXITCODE -eq 0 -and (Test-Path $path)) {
             $exported += $channel.Name
-            Copy-Item -Path $path -Destination (Join-Path $rootKindDest $channel.File) -Force
         } else {
+            if (Test-Path $path) { Remove-Item -Path $path -Force -ErrorAction SilentlyContinue }
             $failed += $channel.Name
         }
     } catch {
@@ -79,15 +82,13 @@ foreach ($channel in $channels) {
 }
 
 $hashPath = Join-Path $OutputRoot (Join-Path 'hashes' "$CaseId.csv")
-$rootHashDir = Join-Path $projectRoot 'hashes'
-New-Item -ItemType Directory -Force -Path (Split-Path $hashPath -Parent), $rootHashDir | Out-Null
+New-Item -ItemType Directory -Force -Path (Split-Path $hashPath -Parent) | Out-Null
 
 $evtxFiles = @(Get-ChildItem -Path $destination -Filter '*.evtx' -File -ErrorAction SilentlyContinue)
 if ($evtxFiles.Count -gt 0) {
     $evtxFiles |
         Get-FileHash -Algorithm SHA256 |
         Export-Csv -NoTypeInformation -Encoding UTF8 -Path $hashPath
-    Copy-Item -Path $hashPath -Destination (Join-Path $rootHashDir "$CaseId.csv") -Force
 }
 
 $manifest = [ordered]@{
@@ -104,7 +105,6 @@ $manifest = [ordered]@{
 }
 $manifestJson = $manifest | ConvertTo-Json -Depth 3
 $manifestJson | Set-Content -Encoding UTF8 (Join-Path $destination 'collection-manifest.json')
-$manifestJson | Set-Content -Encoding UTF8 (Join-Path $rootKindDest 'collection-manifest.json')
 
 # Update or append case entry in metadata/cases.jsonl
 $metaDir = Split-Path $MetadataPath -Parent

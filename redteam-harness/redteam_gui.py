@@ -4,7 +4,7 @@ redteam_gui.py
 ==============
 GlobalBan Red Team Studio — MITRE ATT&CK Attack Console (24 Techniques, 9 Tactics)
 Giao diện đồ họa tối (SOC-style) để thực thi từng kỹ thuật tấn công hoặc
-toàn bộ chiến dịch Red Team nhắm vào máy Blue Team (192.168.52.136).
+toàn bộ chiến dịch Red Team nhắm vào máy Blue Team (mặc định 192.168.17.1, dải lab 192.168.*).
 
 Yêu cầu: PySide6 >= 6.5, Python 3.12
 Chạy:    python C:\\redteam-harness\\redteam_gui.py
@@ -429,7 +429,7 @@ class RedTeamStudio(QMainWindow):
 
         # ── Status bar ──────────────────────────────────────────────────
         self.setStatusBar(QStatusBar())
-        self.statusBar().showMessage("Sẵn sàng (24 Kỹ thuật ATT&CK) | Red Team: 192.168.52.134 → Blue Team: 192.168.52.136")
+        self.statusBar().showMessage("Sẵn sàng (24 Kỹ thuật ATT&CK) | Dải Lab cho phép: 192.168.0.0/16 & 127.0.0.1")
 
     def _build_title_bar(self) -> QWidget:
         bar = QWidget()
@@ -488,9 +488,9 @@ class RedTeamStudio(QMainWindow):
         # Target IP
         lbl_ip = QLabel("🎯 Target IP:")
         lbl_ip.setStyleSheet("font-weight: bold; color: #94A3B8; background: transparent;")
-        self.inp_ip = QLineEdit("192.168.52.136")
+        self.inp_ip = QLineEdit("192.168.17.1")
         self.inp_ip.setFixedWidth(145)
-        self.inp_ip.setToolTip("IP máy Blue Team — chỉ cho phép 192.168.52.0/24 hoặc 127.0.0.1")
+        self.inp_ip.setToolTip("IP máy Blue Team — chỉ cho phép 192.168.* (192.168.0.0/16) hoặc 127.0.0.1")
 
         # Cooldown
         lbl_cd = QLabel("⏱ Cooldown (s):")
@@ -825,7 +825,7 @@ class RedTeamStudio(QMainWindow):
         ip = self._get_target_ip()
         if not self._import_ok or not self.rc.is_allowed_target_ip(ip):
             self._log(
-                f"[!] IP không hợp lệ: {ip} — Chỉ cho phép 192.168.52.0/24 hoặc 127.0.0.1"
+                f"[!] IP không hợp lệ: {ip} — Chỉ cho phép 192.168.* (192.168.0.0/16) hoặc 127.0.0.1"
             )
             return False
         return True

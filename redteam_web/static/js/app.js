@@ -316,6 +316,12 @@ async function bootstrap() {
       if (type === "evaluation_done") {
         state.evalSummary = payload.data;
         refreshOverview().catch(() => {});
+        return;
+      }
+      if (type === "atomic_done") {
+        refreshOverview().then(() => {
+          if (state.route === "atomic") renderAtomicHandoff(viewContainer, ctx);
+        }).catch(() => {});
       }
     },
     (connected) => {

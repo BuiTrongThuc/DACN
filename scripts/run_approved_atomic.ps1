@@ -13,14 +13,24 @@ param(
     [Parameter(Mandatory = $true)]
     [switch]$Approved,
 
-    [string]$OutputRoot = ''
+    [string]$OutputRoot = '',
+
+    [string]$MetadataPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $scriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
 $projectRoot = Split-Path -Parent $scriptDir
 if (-not $OutputRoot) {
-    $OutputRoot = Join-Path $projectRoot 'artifacts'
+    $harnessArtifacts = Join-Path $projectRoot 'redteam-harness\artifacts'
+    if (Test-Path (Join-Path $projectRoot 'redteam-harness')) {
+        $OutputRoot = $harnessArtifacts
+    } else {
+        $OutputRoot = Join-Path $projectRoot 'artifacts'
+    }
+}
+if (-not $MetadataPath) {
+    $MetadataPath = Join-Path $OutputRoot 'metadata\cases.jsonl'
 }
 
 if (-not $Approved) {
@@ -37,8 +47,7 @@ if (-not (Get-Command Invoke-AtomicTest -ErrorAction SilentlyContinue)) {
 }
 
 $caseRoot = Join-Path $OutputRoot (Join-Path 'atomic' $CaseId)
-$rootAtomicDir = Join-Path $projectRoot (Join-Path 'atomic' $CaseId)
-New-Item -ItemType Directory -Force -Path $caseRoot, $rootAtomicDir | Out-Null
+New-Item -ItemType Directory -Force -Path $caseRoot | Out-Null
 
 $startUtc = (Get-Date).AddSeconds(-1).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
 $status = 'failed'
@@ -65,6 +74,7 @@ $collector = Join-Path $scriptDir 'collect_windows_logs.ps1'
     -CaseId $CaseId `
     -Kind atomic `
     -OutputRoot $OutputRoot `
+    -MetadataPath $MetadataPath `
     -TechniqueId $TechniqueId `
     -TestName $testName `
     -StartUtc $startUtc `
@@ -86,7 +96,6 @@ $run = [ordered]@{
 }
 $runJson = $run | ConvertTo-Json -Depth 4
 $runJson | Set-Content -Encoding UTF8 (Join-Path $caseRoot 'atomic-run.json')
-$runJson | Set-Content -Encoding UTF8 (Join-Path $rootAtomicDir 'atomic-run.json')
 
 if ($errorMessage) {
     Write-Warning "Atomic test failed: $errorMessage"

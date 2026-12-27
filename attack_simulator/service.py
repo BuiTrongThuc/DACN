@@ -235,9 +235,9 @@ TECHNIQUE_CATALOG: tuple[TechniqueSpec, ...] = (
         tactic_label="Discovery",
         technique_id="T1046",
         name="Network Service Port Scan",
-        description="Quét các cổng dịch vụ phổ biến (22, 80, 443, 445, 3389, 5985) nhắm tới máy Blue Team.",
-        expected_events=(3, 5156),
-        command_preview="TCP Connect Probe -> [22, 80, 443, 445, 3389, 5985] @ {target_ip}",
+        description="Quét các cổng dịch vụ (22, 80, 443, 445, 3389, 5985, 8765) bằng PowerShell Net.Sockets.TcpClient nhắm tới máy Blue Team.",
+        expected_events=(4688, 4104, 3, 5156),
+        command_preview="powershell.exe System.Net.Sockets.TcpClient -> [22, 80, 443, 445, 3389, 5985, 8765] @ {target_ip}",
         fn_name="case_t1046_network_service_scan",
         requires_target_ip=True,
     ),
@@ -382,9 +382,9 @@ TECHNIQUE_CATALOG: tuple[TechniqueSpec, ...] = (
         tactic_label="Lateral Movement",
         technique_id="T1021.002",
         name="SMB Admin Shares Recon",
-        description="Dò chia sẻ mạng và phiên IPC$ trên máy Blue Team qua net view & net use.",
-        expected_events=(4624, 4625, 5140),
-        command_preview="net.exe view \\\\{target_ip} & net.exe use \\\\{target_ip}\\IPC$",
+        description="Dò chia sẻ mạng và phiên IPC$/ADMIN$ trên máy Blue Team qua net view & net use.",
+        expected_events=(4624, 4625, 5140, 5145),
+        command_preview="net.exe view \\\\{target_ip} & net.exe use \\\\{target_ip}\\IPC$ & \\\\{target_ip}\\ADMIN$",
         fn_name="case_t1021_002_smb_lateral_recon",
         requires_target_ip=True,
     ),
@@ -452,6 +452,7 @@ class RedTeamConsoleService:
         self.https_port: int = DEFAULT_HTTPS_PORT
         self.ingest_token: str = DEFAULT_INGEST_TOKEN
         self.active_response: bool = False
+        self.export_evtx: bool = True
         self.cooldown: float = 2.0
         self.approved: bool = False
         self.language: str = "vi"
@@ -551,7 +552,7 @@ class RedTeamConsoleService:
 
     def _snapshot_kpi(self) -> None:
         with self._lock:
-            recall = round(self.last_report.recall * 100, 1) if self.last_report else 100.0
+            recall = round(self.last_report.recall * 100, 1) if self.last_report else 0.0
             self._kpi_history.append({
                 "ts": _local_hms(),
                 "executed": self._techniques_executed_count,
@@ -600,6 +601,7 @@ class RedTeamConsoleService:
                 "https_port": self.https_port,
                 "ingest_token": self.ingest_token,
                 "active_response": self.active_response,
+                "export_evtx": self.export_evtx,
                 "cooldown": self.cooldown,
                 "approved": self.approved,
                 "language": self.language,
@@ -633,6 +635,8 @@ class RedTeamConsoleService:
                 self.ingest_token = str(updates["ingest_token"]).strip()
             if "active_response" in updates and updates["active_response"] is not None:
                 self.active_response = bool(updates["active_response"])
+            if "export_evtx" in updates and updates["export_evtx"] is not None:
+                self.export_evtx = bool(updates["export_evtx"])
             if "cooldown" in updates and updates["cooldown"] is not None:
                 self.cooldown = max(0.5, min(60.0, float(updates["cooldown"])))
             if "approved" in updates and updates["approved"] is not None:
@@ -733,12 +737,41 @@ class RedTeamConsoleService:
             self._technique_status[spec.step_id] = "running"
         self._emit("technique_status", {"step_id": spec.step_id, "status": "running"})
         self._append_log("ATTACK", f"[►] Thực thi {spec.step_id} ({spec.name}) -> Target {target_ip}")
+        start_utc = _utc_now()
         try:
             result = str(fn(**kwargs))
+            end_utc = _utc_now()
+            if self.export_evtx and hasattr(rc, "record_executed_case"):
+                try:
+                    time.sleep(1.0)
+                    end_utc = _utc_now()
+                    kind = "baseline" if not spec.is_malicious else "atomic"
+                    rec = rc.record_executed_case(
+                        step_id=spec.step_id,
+                        kind=kind,
+                        case_id=spec.case_id,
+                        tactic=spec.tactic,
+                        technique_id=None if spec.technique_id == "BASELINE" else spec.technique_id,
+                        technique_name=spec.name,
+                        executed_command=result,
+                        start_utc=start_utc,
+                        end_utc=end_utc,
+                        expected_events=list(spec.expected_events),
+                        is_malicious=spec.is_malicious,
+                        target_ip=target_ip,
+                        artifacts_root=self.harness_dir / "artifacts",
+                    )
+                    exported = rec.get("exported_channels") or []
+                    if exported:
+                        self._append_log("HANDOFF", f"[+] Đã xuất EVTX & SHA-256 cho {spec.case_id}: {exported}", level="success")
+                    else:
+                        self._append_log("HANDOFF", f"[!] Đã ghi metadata {spec.case_id} (chưa xuất được EVTX — cần quyền Administrator).", level="warn")
+                except Exception as export_exc:
+                    self._append_log("HANDOFF", f"[!] Lỗi ghi nhận handoff cho {spec.case_id}: {export_exc}", level="warn")
             with self._lock:
                 self._technique_status[spec.step_id] = "done"
                 self._technique_output[spec.step_id] = result
-                self._technique_last_run[spec.step_id] = _utc_now()
+                self._technique_last_run[spec.step_id] = end_utc
                 self._techniques_executed_count += 1
             self._snapshot_kpi()
             self._append_log("ATTACK", f"[✓] {spec.step_id}: {result}", level="success")
@@ -1696,6 +1729,37 @@ class RedTeamConsoleService:
             self._append_log("HANDOFF", line)
         return {"returncode": res.returncode, "passed": res.returncode == 0, "output": out}
 
+    def run_export_blue_handoff(self) -> dict[str, Any]:
+        script = self.harness_dir / "export_blue_handoff.py"
+        if not script.is_file():
+            raise FileNotFoundError(f"Không tìm thấy {script}")
+        out_jsonl = self.harness_dir / "artifacts" / "metadata" / "blue_handoff_cases.jsonl"
+        self._append_log("HANDOFF", "[►] Chạy export_blue_handoff.py đóng gói blue_handoff_cases.jsonl...")
+        env = os.environ.copy()
+        pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{SRC_DIR}{os.pathsep}{pp}" if pp else str(SRC_DIR)
+        env["PYTHONIOENCODING"] = "utf-8"
+        res = subprocess.run(
+            [sys.executable, str(script), "--output", str(out_jsonl)],
+            cwd=str(self.harness_dir),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=60.0,
+        )
+        out = ((res.stdout or "") + "\n" + (res.stderr or "")).strip()
+        for line in out.splitlines():
+            self._append_log("HANDOFF", line, level="success" if res.returncode == 0 else "warn")
+        return {
+            "returncode": res.returncode,
+            "passed": res.returncode == 0,
+            "output": out,
+            "output_path": str(out_jsonl),
+            "exists": out_jsonl.is_file(),
+        }
+
     def run_atomic_test(
         self,
         *,
@@ -1710,6 +1774,8 @@ class RedTeamConsoleService:
         if not script.is_file():
             raise FileNotFoundError(f"Không tìm thấy {script}")
         nums = ",".join(str(int(n)) for n in (test_numbers or [1]))
+        artifacts_root = self.harness_dir / "artifacts"
+        metadata_path = artifacts_root / "metadata" / "cases.jsonl"
         cmd = [
             "powershell.exe",
             "-NoProfile",
@@ -1723,6 +1789,10 @@ class RedTeamConsoleService:
             technique_id,
             "-TestNumbers",
             nums,
+            "-OutputRoot",
+            str(artifacts_root),
+            "-MetadataPath",
+            str(metadata_path),
             "-Approved",
         ]
         self._append_log("ATOMIC", f"[►] Chạy Atomic Test: {technique_id} ({case_id})")

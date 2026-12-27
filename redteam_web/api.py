@@ -97,6 +97,7 @@ class SettingsUpdateRequest(BaseModel):
     https_port: int | None = None
     ingest_token: str | None = None
     active_response: bool | None = None
+    export_evtx: bool | None = None
     cooldown: float | None = None
     approved: bool | None = None
     language: str | None = None
@@ -365,6 +366,15 @@ def create_app(
     async def atomic_validate_handoff() -> dict[str, Any]:
         try:
             res = await asyncio.to_thread(svc.run_validate_handoff)
+            res["summary"] = svc.list_atomic_and_handoff()
+            return res
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/atomic/export-handoff", dependencies=[Depends(require_auth)])
+    async def atomic_export_handoff() -> dict[str, Any]:
+        try:
+            res = await asyncio.to_thread(svc.run_export_blue_handoff)
             res["summary"] = svc.list_atomic_and_handoff()
             return res
         except FileNotFoundError as exc:

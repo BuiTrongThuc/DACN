@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,7 +26,10 @@ from soc_demo import build_demo_events
 
 SCHEMA_NAME = "globalban.windows-event.v1"
 DEFAULT_BLUE_URL = "https://192.168.52.136:8500/api/log"
-LAB_NETWORK = ipaddress.ip_network("192.168.52.0/24")
+LAB_NETWORK = ipaddress.ip_network(
+    os.getenv("GLOBALBAN_LAB_SUBNET", "192.168.0.0/16"),
+    strict=False,
+)
 ARTIFACT_ROOT = Path(__file__).resolve().parent / "artifacts"
 MAX_CASE_EVENTS = 100
 MAX_LIVE_EVENTS = 100
@@ -165,23 +169,41 @@ def build_case_envelopes(
 ) -> list[dict[str, Any]]:
     root = (artifacts_root or ARTIFACT_ROOT).resolve()
     ground_truth_path = root / "metadata" / "red_ground_truth.json"
-    if not ground_truth_path.is_file():
+    cases_jsonl_path = root / "metadata" / "cases.jsonl"
+    if not ground_truth_path.is_file() and not cases_jsonl_path.is_file():
         raise FileNotFoundError(f"Red ground-truth file does not exist: {ground_truth_path}")
-    try:
-        cases = json.loads(ground_truth_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid ground-truth JSON: {ground_truth_path}") from exc
-    if not isinstance(cases, list):
-        raise ValueError("Red ground-truth must contain a JSON list of cases")
+
+    cases: list[Any] = []
+    if ground_truth_path.is_file():
+        try:
+            loaded = json.loads(ground_truth_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid ground-truth JSON: {ground_truth_path}") from exc
+        if not isinstance(loaded, list):
+            raise ValueError("Red ground-truth must contain a JSON list of cases")
+        cases.extend(loaded)
+
     case = next(
         (item for item in cases if isinstance(item, dict) and item.get("case_id") == case_id),
         None,
     )
+    if case is None and cases_jsonl_path.is_file():
+        for line in cases_jsonl_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict) and row.get("case_id") == case_id:
+                case = row
+                break
     if case is None:
         raise KeyError(f"Case ID was not found in ground-truth: {case_id}")
 
-    start_raw = case.get("start_timestamp_utc")
-    end_raw = case.get("end_timestamp_utc")
+    start_raw = case.get("start_timestamp_utc") or case.get("start_utc")
+    end_raw = case.get("end_timestamp_utc") or case.get("end_utc")
     relative_log_path = case.get("log_path")
     if not all(isinstance(value, str) for value in (start_raw, end_raw, relative_log_path)):
         raise ValueError(f"Case {case_id!r} is missing timestamps or log_path")
