@@ -7,6 +7,16 @@ mật thành chuỗi hành vi, rồi tạo bằng chứng để agent giải th�
 hoạt động lệch khỏi thói quen. Phần SSH được giữ để tương thích với mã cũ,
 nhưng không còn là trọng tâm đánh giá của đề tài.
 
+## Chạy nhanh 1 chạm (Windows)
+
+| File | Chạy trên | Tác dụng |
+| :--- | :--- | :--- |
+| `start_blue.cmd` | Máy Blue | Tự tạo `.venv` lần đầu, mở giao diện SOC, in địa chỉ ingest cho Red Team. Không cần `Activate.ps1` (tránh lỗi *running scripts is disabled*). Thêm `--legacy-tk` để mở giao diện cũ. |
+| `setup_blue_admin.cmd` | Máy Blue | Tự xin quyền Admin, mở Firewall TCP 8765 và bật audit log. |
+| `enable_attack_telemetry.cmd` | Máy chạy tấn công (Red) | Bật 4688 + CommandLine, PowerShell 4104/4103, audit Logon/Task/Service/Account, rồi tự kiểm tra. Thiếu bước này thì Blue chỉ nhận được event vòng đời PowerShell (40961/40962/53504) và **không có cảnh báo**. |
+
+> Trên máy Red, nhớ chạy `red_forwarder.py` trong PowerShell **Administrator** để đọc được log Security.
+
 ## Yêu cầu
 
 - Python 3.10 trở lên

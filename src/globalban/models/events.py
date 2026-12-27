@@ -8,6 +8,23 @@ from typing import Mapping, TypeAlias
 IPAddress: TypeAlias = IPv4Address | IPv6Address
 
 
+def _parse_powershell_context(text: str) -> dict[str, str]:
+    """Parse ``Key = Value`` lines of PowerShell ContextInfo (EventID 4100/4103).
+
+    Only the first ``=`` splits a line, so command lines containing ``=`` survive.
+    """
+    result: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        key, sep, value = raw_line.partition("=")
+        if not sep:
+            continue
+        key = key.strip()
+        value = value.strip()
+        if key and value and key not in result:
+            result[key] = value
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class AuthEvent:
     source_ip: IPAddress
@@ -51,8 +68,15 @@ class WindowsEvent:
         return (
             self.fields.get("TargetUserName")
             or self.fields.get("SubjectUserName")
-            or self.fields.get("User", "")
+            or self.fields.get("User")
+            or self.powershell_context.get("User", "")
         )
+
+    @property
+    def powershell_context(self) -> dict[str, str]:
+        """Parse PowerShell 4100/4103 ContextInfo ("Host Application = ...")."""
+        text = self.fields.get("ContextInfo")
+        return _parse_powershell_context(text) if text else {}
 
     @property
     def source_ip(self) -> IPAddress | None:
@@ -82,7 +106,27 @@ class WindowsEvent:
 
     @property
     def command_line(self) -> str | None:
-        return self.fields.get("CommandLine") or self.fields.get("ScriptBlockText")
+        direct = self.fields.get("CommandLine") or self.fields.get("ScriptBlockText")
+        if direct:
+            return direct
+        context_text = self.fields.get("ContextInfo")
+        payload = (self.fields.get("Payload") or "").strip()
+        if not context_text and not payload:
+            return None
+        context = _parse_powershell_context(context_text) if context_text else {}
+        parts: list[str] = []
+        host_app = context.get("Host Application", "")
+        if host_app:
+            parts.append(host_app)
+        elif context_text:
+            # ContextInfo bị bản địa hóa/không chuẩn: giữ nguyên văn bản để vẫn chấm điểm được.
+            parts.append(" ".join(context_text.split())[:1000])
+        command_name = context.get("Command Name", "")
+        if command_name and command_name.lower() not in host_app.lower():
+            parts.append(f"[Command: {command_name}]")
+        if payload:
+            parts.append(" ".join(payload.split())[:1000])
+        return " | ".join(parts) or None
 
     @property
     def event_record_id(self) -> str | None:

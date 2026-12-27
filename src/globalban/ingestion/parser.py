@@ -106,8 +106,11 @@ def parse_windows_security_event(
                 "SubStatus", "Status", "LogonType", "WorkstationName",
                 "ParentCommandLine", "ProcessName", "Threat Name", "Path",
                 "User", "SourceAddress", "DestAddress", "DestPort",
+                "ContextInfo", "Payload",
             }:
-                fields[name] = element.text.strip()
+                # ContextInfo/Payload (PowerShell 4100/4103) chứa "Host Application" =
+                # dòng lệnh thật; giới hạn độ dài để tránh XML quá lớn làm phình bộ nhớ.
+                fields[name] = element.text.strip()[:4000]
     return WindowsEvent(
         timestamp=timestamp,
         event_id=event_id,

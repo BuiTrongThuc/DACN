@@ -22,6 +22,121 @@ def calculate_shannon_entropy(text: str) -> float:
     return round(-sum((c / length) * math.log2(c / length) for c in counts.values()), 4)
 
 
+# EventID mang dòng lệnh: Sysmon 1, Security 4688, PowerShell 4104 (ScriptBlock),
+# 4103 (Module/Pipeline), 4100 (Error) và 800 (Windows PowerShell pipeline).
+_COMMAND_EVENT_IDS = frozenset({1, 4688, 4104, 4103, 4100, 800})
+
+_ATTACK_INDICATORS = (
+    "-enc", "encodedcommand", "downloadstring", "invoke-expression", "iex(", "iex (",
+    "invoke-webrequest", "certutil", "bitsadmin", "rundll32", "regsvr32", "mshta",
+)
+
+# Công cụ trinh sát (so khớp sau khi bỏ ".exe" để "net.exe user" == "net user").
+_DISCOVERY_TOOLS = (
+    "whoami", "net user", "net localgroup", "net group", "net share", "net view",
+    "systeminfo", "ipconfig /all", "route print", "netstat", "arp -a", "tasklist",
+    "nltest", "query user", "quser", "get-process", "get-netipconfiguration",
+)
+
+
+def _is_telemetry_collector(event: WindowsEvent) -> bool:
+    """True for GlobalBan's own Get-WinEvent polling (red_forwarder / live_monitor).
+
+    Every poll spawns ``powershell.exe -Command Get-WinEvent -FilterHashtable ...``
+    which PowerShell itself logs (4100/4103/4104). Those must never score as attacks,
+    unless the same command also carries a real attack indicator.
+    """
+    if event.event_id not in _COMMAND_EVENT_IDS:
+        return False
+    text = (event.command_line or "").lower()
+    if "get-winevent" not in text or not ("filterhashtable" in text or "toxml" in text):
+        return False
+    return not any(token in text for token in _ATTACK_INDICATORS)
+
+
+def _discovery_tools_in(text: str) -> set[str]:
+    normalized = text.lower().replace(".exe", "")
+    return {tool for tool in _DISCOVERY_TOOLS if tool in normalized}
+
+
+def _score_attack_techniques(
+    events: "deque[WindowsEvent]", current: WindowsEvent, behavior_text: str
+) -> tuple[int, list[str]]:
+    """Extra ATT&CK-oriented scoring for command-bearing events (Red Team campaign coverage)."""
+    if current.event_id not in _COMMAND_EVENT_IDS or not behavior_text:
+        return 0, []
+    score = 0
+    reasons: list[str] = []
+    normalized = behavior_text.replace(".exe", "")
+
+    # T1082/T1033/T1016/T1049/T1057/T1087: trinh sát dồn dập (nhiều công cụ trong 1 lệnh
+    # hoặc trong cửa sổ tương quan của cùng host/user).
+    current_tools = _discovery_tools_in(behavior_text)
+    if current_tools:
+        window_tools: set[str] = set()
+        for past in events:
+            if past.event_id in _COMMAND_EVENT_IDS and past.command_line:
+                window_tools |= _discovery_tools_in(past.command_line)
+        window_tools |= current_tools
+        if len(current_tools) >= 3 or len(window_tools) >= 4:
+            score += 60
+            reasons.append(
+                "burst system/account discovery (" + ", ".join(sorted(window_tools)) + ")"
+            )
+        elif len(current_tools) == 2:
+            score += 30
+            reasons.append("multiple discovery tools in one command")
+
+    # T1059.001: né Execution Policy / cửa sổ ẩn.
+    if any(t in behavior_text for t in ("-executionpolicy bypass", "-ep bypass", "-exec bypass")):
+        score += 20
+        reasons.append("PowerShell execution policy bypass")
+    if any(t in behavior_text for t in ("-windowstyle hidden", "-w hidden")):
+        score += 30
+        reasons.append("hidden PowerShell window")
+
+    # T1547.001 / T1543.003: Registry Run key, tạo dịch vụ.
+    if "currentversion\\run" in behavior_text:
+        score += 60
+        reasons.append("registry Run key persistence command")
+    if any(t in normalized for t in ("sc create", "new-service")):
+        score += 60
+        reasons.append("service creation command (persistence)")
+
+    # T1136 / T1098: tạo tài khoản hoặc thêm vào nhóm quản trị.
+    if "/add" in normalized and any(t in normalized for t in ("net user", "net localgroup")):
+        score += 60
+        reasons.append("account creation or privileged group change")
+
+    # T1562.001 / T1490: vô hiệu hóa Defender, xóa shadow copy.
+    if any(
+        t in behavior_text
+        for t in (
+            "disablerealtimemonitoring", "add-mppreference", "set-mppreference",
+            "vssadmin delete shadows", "shadowcopy delete", "bcdedit /set",
+        )
+    ):
+        score += 70
+        reasons.append("defense evasion / recovery inhibition command")
+
+    # T1003: công cụ đánh cắp thông tin xác thực.
+    if any(t in behavior_text for t in ("mimikatz", "sekurlsa", "procdump", "comsvcs.dll")):
+        score += 80
+        reasons.append("credential dumping tool indicator")
+
+    # T1560.001: nén dữ liệu vào thư mục staging.
+    if any(t in normalized for t in ("compress-archive", "tar -c", "7z a", "rar a")):
+        score += 35
+        reasons.append("data archived for staging/exfiltration")
+
+    # T1070.004: xóa dấu vết bằng del/Remove-Item cưỡng bức.
+    if "del /f /q" in behavior_text or ("remove-item" in behavior_text and "-force" in behavior_text):
+        score += 25
+        reasons.append("forced file deletion (indicator removal)")
+
+    return score, reasons
+
+
 @dataclass(frozen=True, slots=True)
 class RiskCandidate:
     timestamp: datetime
@@ -47,6 +162,7 @@ class SequenceCorrelator:
         self._events: dict[tuple[str, str], deque[WindowsEvent]] = {}
         self._fingerprints: set[tuple[str, int, str, datetime]] = set()
         self._latest_timestamp: datetime | None = None
+        self._recent_alerts: dict[tuple[str, str, str], datetime] = {}
 
     def add(self, event: WindowsEvent) -> RiskCandidate | None:
         fingerprint = (event.provider, event.event_id, event.process_id or "", event.timestamp)
@@ -64,6 +180,9 @@ class SequenceCorrelator:
                 bucket.popleft()
             if not bucket:
                 del self._events[bucket_key]
+        if _is_telemetry_collector(event):
+            # Lệnh Get-WinEvent do chính red_forwarder/live_monitor sinh ra → không phải tấn công.
+            return None
         key = (event.host or "<unknown-host>", event.username or "<unknown>")
         events = self._events.setdefault(key, deque())
         cutoff = global_cutoff
@@ -79,6 +198,18 @@ class SequenceCorrelator:
                 reasons.append(baseline_reason)
         if score < 60:
             return None
+
+        # Chống lặp cảnh báo: cùng host/user/dòng lệnh trong cửa sổ thời gian chỉ báo 1 lần
+        # (PowerShell 4103 sinh nhiều record cho một lệnh duy nhất).
+        command_key = (event.command_line or "").strip().lower()[:300]
+        if command_key:
+            alert_key = (key[0], key[1], command_key)
+            self._recent_alerts = {
+                k: ts for k, ts in self._recent_alerts.items() if ts >= global_cutoff
+            }
+            if alert_key in self._recent_alerts:
+                return None
+            self._recent_alerts[alert_key] = event.timestamp
 
         # Truy nguyên địa chỉ IP nguồn từ sự kiện hiện tại hoặc chuỗi sự kiện trước đó (ví dụ Logon 4624/4625)
         source_ip = event.source_ip
@@ -143,7 +274,7 @@ class SequenceCorrelator:
         if {4672, 4688}.issubset(event_ids):
             score += 25
             reasons.append("special privilege followed by process creation")
-        if current.event_id in {4104, 1, 4688} and current.command_line:
+        if current.event_id in _COMMAND_EVENT_IDS and current.command_line:
             suspicious_tokens = {
                 "-enc", "encodedcommand", "downloadstring", "invoke-expression",
                 "rundll32", "regsvr32", "mshta", "certutil", "bitsadmin",
@@ -192,6 +323,9 @@ class SequenceCorrelator:
         if any(token in behavior_text for token in ("wevtutil", "clear-eventlog", "auditpol")):
             score += 80
             reasons.append("audit or log manipulation behavior")
+        extra_score, extra_reasons = _score_attack_techniques(events, current, behavior_text)
+        score += extra_score
+        reasons.extend(extra_reasons)
         if current.command_line and len(current.command_line.strip()) >= 36:
             entropy = calculate_shannon_entropy(current.command_line)
             if entropy >= 4.45:
